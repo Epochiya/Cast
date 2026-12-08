@@ -3,7 +3,6 @@ name = "cast-cli"
 description = "Cast command line: list devices, run the engine with live meters"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 
 [[bin]]
 name = "cast"

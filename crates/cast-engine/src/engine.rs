@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Instant;
@@ -6,8 +7,9 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::ai::{self, AiLink, AiThread};
 use crate::devices::{find_device, pick_config};
-use crate::{Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
+use crate::{EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
 /// Half a second of slack between the input and output callbacks.
 const RING_CAPACITY: usize = SAMPLE_RATE as usize / 2;
@@ -20,18 +22,30 @@ pub struct EngineConfig {
     pub output: Option<String>,
     /// Audio kept queued between mic and output to absorb callback jitter.
     pub buffer_ms: u32,
+    /// AI denoiser.
+    pub engine: EngineKind,
+    /// Folder holding the DeepFilterNet model files.
+    pub models: PathBuf,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { input: None, output: None, buffer_ms: 20 }
+        Self {
+            input: None,
+            output: None,
+            buffer_ms: 20,
+            engine: EngineKind::DeepFilterLl,
+            models: PathBuf::from("models"),
+        }
     }
 }
 
 /// A running engine. Audio stops when this is dropped.
 pub struct Engine {
+    // Field order is drop order: stop the audio callbacks first, then join the AI thread.
     _input: Stream,
     _output: Stream,
+    _ai: Option<AiThread>,
     pub stats: Arc<Stats>,
     pub input_name: String,
     pub output_name: String,
@@ -59,7 +73,15 @@ impl Engine {
         let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
         let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000).clamp(BLOCK_SIZE, RING_CAPACITY / 4);
 
-        let sink = InputSink::new(processor, producer, stats.clone());
+        let (ai_thread, ai_link) = if config.engine == EngineKind::Off {
+            stats.set_engine(EngineKind::Off);
+            (None, None)
+        } else {
+            let (t, l) = ai::start(config.engine, config.models.clone(), stats.clone())?;
+            (Some(t), Some(l))
+        };
+
+        let sink = InputSink::new(processor, producer, stats.clone(), ai_link);
         let source = OutputSource::new(consumer, stats.clone(), target);
 
         let input_stream = match in_sc.sample_format() {
@@ -82,6 +104,7 @@ impl Engine {
         Ok(Engine {
             _input: input_stream,
             _output: output_stream,
+            _ai: ai_thread,
             stats,
             input_name,
             output_name,
@@ -133,18 +156,20 @@ where
     Ok(stream)
 }
 
-/// Mic side: downmix to mono, cut into 10 ms blocks, process, queue.
+/// Mic side: downmix to mono, cut into 10 ms blocks, hand them to the AI (if any), queue the results.
 struct InputSink<P> {
     block: [f32; BLOCK_SIZE],
     fill: usize,
+    seq: u64,
     processor: P,
     producer: Producer<f32>,
     stats: Arc<Stats>,
+    ai: Option<AiLink>,
 }
 
 impl<P: Processor> InputSink<P> {
-    fn new(processor: P, producer: Producer<f32>, stats: Arc<Stats>) -> Self {
-        Self { block: [0.0; BLOCK_SIZE], fill: 0, processor, producer, stats }
+    fn new(processor: P, producer: Producer<f32>, stats: Arc<Stats>, ai: Option<AiLink>) -> Self {
+        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, processor, producer, stats, ai }
     }
 
     fn write_interleaved<T>(&mut self, data: &[T], channels: usize)
@@ -168,19 +193,32 @@ impl<P: Processor> InputSink<P> {
     }
 
     fn run_block(&mut self) {
-        let t = Instant::now();
-        self.processor.process(&mut self.block);
-        self.stats.process_ns_max.fetch_max(t.elapsed().as_nanos() as u64, Relaxed);
-        self.stats.blocks.fetch_add(1, Relaxed);
+        let seq = self.seq;
+        self.seq += 1;
+        let Self { block, processor, producer, stats, ai, .. } = self;
+        let stats: &Stats = stats;
+        match ai {
+            Some(link) => link.step(seq, block, stats, |b| emit(processor, producer, stats, b)),
+            None => emit(processor, producer, stats, block),
+        }
+    }
+}
 
-        // Whole blocks only, so a full ring drops a clean 10 ms instead of tearing one.
-        match self.producer.write_chunk_uninit(BLOCK_SIZE) {
-            Ok(chunk) => {
-                chunk.fill_from_iter(self.block.iter().copied());
-            }
-            Err(_) => {
-                self.stats.overruns.fetch_add(1, Relaxed);
-            }
+/// Run the audio-thread processor on a released block and queue it for the output.
+fn emit<P: Processor>(processor: &mut P, producer: &mut Producer<f32>, stats: &Stats, block: &[f32; BLOCK_SIZE]) {
+    let mut block = *block;
+    let t = Instant::now();
+    processor.process(&mut block);
+    stats.process_ns_max.fetch_max(t.elapsed().as_nanos() as u64, Relaxed);
+    stats.blocks.fetch_add(1, Relaxed);
+
+    // Whole blocks only, so a full ring drops a clean 10 ms instead of tearing one.
+    match producer.write_chunk_uninit(BLOCK_SIZE) {
+        Ok(chunk) => {
+            chunk.fill_from_iter(block.iter().copied());
+        }
+        Err(_) => {
+            stats.overruns.fetch_add(1, Relaxed);
         }
     }
 }
@@ -260,7 +298,7 @@ mod tests {
     fn pipe(target: usize) -> (InputSink<Gain>, OutputSource, Arc<Stats>) {
         let stats = Arc::new(Stats::default());
         let (p, c) = RingBuffer::<f32>::new(RING_CAPACITY);
-        (InputSink::new(Gain(2.0), p, stats.clone()), OutputSource::new(c, stats.clone(), target), stats)
+        (InputSink::new(Gain(2.0), p, stats.clone(), None), OutputSource::new(c, stats.clone(), target), stats)
     }
 
     #[test]

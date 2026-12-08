@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::time::Duration;
+
+use crate::EngineKind;
 
 /// An f32 stored in an `AtomicU32`. Only used for non-negative values, whose bit patterns sort
 /// the same way as the numbers, so `fetch_max` on the bits is a max on the values.
@@ -17,28 +20,44 @@ impl AtomicF32 {
     }
 }
 
-/// Counters the audio threads write and the UI/CLI reads. All relaxed atomics: cheap, and
+/// Counters the audio and AI threads write and the UI/CLI reads. All relaxed atomics: cheap, and
 /// nothing here orders other memory.
 #[derive(Default)]
 pub struct Stats {
     pub in_peak: AtomicF32,
     pub out_peak: AtomicF32,
-    /// Blocks run through the processor.
+    /// Blocks sent to the output.
     pub blocks: AtomicU64,
-    /// Blocks dropped because the ring was full (output not draining).
+    /// Blocks dropped because the output ring was full (output not draining).
     pub overruns: AtomicU64,
     /// Output callbacks that ran out of audio and played silence.
     pub underruns: AtomicU64,
     /// Samples discarded to stop the two device clocks from building up delay.
     pub drift_drops: AtomicU64,
-    /// Slowest processor call since the last read, in nanoseconds.
+    /// Slowest audio-thread processor call since the last read, in nanoseconds.
     pub process_ns_max: AtomicU64,
-    /// Samples waiting in the ring at the last output callback.
+    /// Samples waiting in the output ring at the last output callback.
     pub buffered: AtomicU32,
     /// Capture-to-callback delay of the input device, microseconds.
     pub input_latency_us: AtomicU32,
     /// Callback-to-playback delay of the output device, microseconds.
     pub output_latency_us: AtomicU32,
+
+    /// Engine currently processing (changes on fallback). See [`EngineKind`].
+    pub engine: AtomicU8,
+    /// Times the watchdog switched to RNNoise.
+    pub fallbacks: AtomicU64,
+    /// Blocks the AI missed the deadline for; raw audio went out instead.
+    pub ai_misses: AtomicU64,
+    /// Blocks the AI skipped to catch up after falling behind.
+    pub ai_skipped: AtomicU64,
+    /// Blocks where the model returned an error (raw passed through).
+    pub ai_errors: AtomicU64,
+    /// Blocks between capture and release of the last AI result.
+    pub ai_wait_blocks: AtomicU32,
+    pub ai_ns_max: AtomicU64,
+    pub ai_ns_total: AtomicU64,
+    pub ai_blocks: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,19 +72,40 @@ pub struct StatsSnapshot {
     pub buffered_ms: f32,
     pub input_latency_ms: f32,
     pub output_latency_ms: f32,
+    pub engine: EngineKind,
+    pub fallbacks: u64,
+    pub ai_misses: u64,
+    pub ai_skipped: u64,
+    pub ai_errors: u64,
+    pub ai_wait_ms: f32,
+    /// Slowest model call since the last read.
+    pub ai_us_max: f32,
+    /// Average model call over the whole run.
+    pub ai_us_avg: f32,
 }
 
 impl StatsSnapshot {
-    /// Mic-to-virtual-mic delay that Cast adds and can see: input device + ring + output device.
+    /// Mic-to-virtual-mic delay: input device + waiting for the AI + the model's own delay
+    /// + output queue + output device.
     pub fn total_latency_ms(&self) -> f32 {
-        self.input_latency_ms + self.buffered_ms + self.output_latency_ms
+        self.input_latency_ms
+            + self.ai_wait_ms
+            + self.engine.algorithmic_latency_ms()
+            + self.buffered_ms
+            + self.output_latency_ms
+    }
+
+    /// Model time per 10 ms block as a fraction of real time (1.0 = just keeping up).
+    pub fn ai_real_time_factor(&self) -> f32 {
+        self.ai_us_avg / 10_000.0
     }
 }
 
 impl Stats {
-    /// Read everything; peaks and the slowest-block time reset on each read.
+    /// Read everything; peaks and slowest-call times reset on each read.
     pub fn snapshot(&self) -> StatsSnapshot {
         let ms = |samples: u32| samples as f32 * 1000.0 / crate::SAMPLE_RATE as f32;
+        let ai_blocks = self.ai_blocks.load(Relaxed);
         StatsSnapshot {
             in_peak: self.in_peak.take(),
             out_peak: self.out_peak.take(),
@@ -77,7 +117,30 @@ impl Stats {
             buffered_ms: ms(self.buffered.load(Relaxed)),
             input_latency_ms: self.input_latency_us.load(Relaxed) as f32 / 1000.0,
             output_latency_ms: self.output_latency_us.load(Relaxed) as f32 / 1000.0,
+            engine: EngineKind::from_index(self.engine.load(Relaxed)),
+            fallbacks: self.fallbacks.load(Relaxed),
+            ai_misses: self.ai_misses.load(Relaxed),
+            ai_skipped: self.ai_skipped.load(Relaxed),
+            ai_errors: self.ai_errors.load(Relaxed),
+            ai_wait_ms: self.ai_wait_blocks.load(Relaxed) as f32 * 10.0,
+            ai_us_max: self.ai_ns_max.swap(0, Relaxed) as f32 / 1000.0,
+            ai_us_avg: if ai_blocks == 0 {
+                0.0
+            } else {
+                self.ai_ns_total.load(Relaxed) as f32 / ai_blocks as f32 / 1000.0
+            },
         }
+    }
+
+    pub(crate) fn set_engine(&self, kind: EngineKind) {
+        self.engine.store(kind.index(), Relaxed);
+    }
+
+    pub(crate) fn record_ai_time(&self, d: Duration) {
+        let ns = d.as_nanos() as u64;
+        self.ai_ns_max.fetch_max(ns, Relaxed);
+        self.ai_ns_total.fetch_add(ns, Relaxed);
+        self.ai_blocks.fetch_add(1, Relaxed);
     }
 }
 
@@ -109,5 +172,20 @@ mod tests {
         assert!((to_dbfs(1.0)).abs() < 1e-6);
         assert!((to_dbfs(0.5) + 6.0206).abs() < 1e-3);
         assert_eq!(to_dbfs(0.0), -96.0);
+    }
+
+    #[test]
+    fn ai_timing_average_and_latency() {
+        let s = Stats::default();
+        s.record_ai_time(Duration::from_micros(1000));
+        s.record_ai_time(Duration::from_micros(3000));
+        s.set_engine(EngineKind::DeepFilterLl);
+        s.ai_wait_blocks.store(1, Relaxed);
+        let snap = s.snapshot();
+        assert!((snap.ai_us_avg - 2000.0).abs() < 1.0);
+        assert!((snap.ai_us_max - 3000.0).abs() < 1.0);
+        assert!((snap.ai_real_time_factor() - 0.2).abs() < 1e-4);
+        assert_eq!(snap.engine, EngineKind::DeepFilterLl);
+        assert!((snap.total_latency_ms() - 30.0).abs() < 1e-3);
     }
 }

@@ -3,8 +3,11 @@ name = "cast-engine"
 description = "Cast real-time audio engine: mic -> processing -> virtual mic"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 
 [dependencies]
 cpal = "=0.15.3"
 rtrb = "0.3"
+nnnoiseless = { version = "0.5", default-features = false }
+# DeepFilterNet's real-time (tract) runtime is only on GitHub; crates.io has an old 0.2 release.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract"] }
+ndarray = "0.15"

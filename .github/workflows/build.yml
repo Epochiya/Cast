@@ -15,8 +15,23 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Cache models
+        uses: actions/cache@v4
+        with:
+          path: models/*.tar.gz
+          key: models-${{ hashFiles('models/fetch.ps1') }}
+      - name: Fetch models
+        shell: pwsh
+        run: ./models/fetch.ps1
       - name: Test
-        run: cargo test --workspace --locked
+        env:
+          CAST_MODELS: ${{ github.workspace }}/models
+        # Not --locked this once: step 2 adds dependencies, so CI resolves them and uploads the lockfile.
+        run: cargo test --workspace --release -- --nocapture
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cargo-lock
+          path: Cargo.lock
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
       - name: Build release
@@ -24,8 +39,9 @@ jobs:
       - name: Stage
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist | Out-Null
+          New-Item -ItemType Directory dist/models | Out-Null
           Copy-Item target/release/cast.exe, README.md dist/
+          Copy-Item models/*.tar.gz, models/README.md dist/models/
       - uses: actions/upload-artifact@v5
         with:
           name: cast-windows-x64
