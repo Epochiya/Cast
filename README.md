@@ -24,6 +24,10 @@ and writes the result to a virtual audio cable, with meters and latency/dropout 
 `dfn3` is the default: the better model at a quarter of the CPU. The ~20 ms it adds over `dfn3-ll`
 is not noticeable in calls or on stream.
 
+Measured mic-to-output delay on the dev PC (20 ms buffer, 0 dropouts): `off` 40 ms, `rnnoise` 51 ms,
+`dfn3-ll` 60 ms, `dfn3` 80 ms (mic device ~10 + queue 20 + model + output device ~10).
+Model delays are the published figures, not yet measured; the step 4 harness will measure them.
+
 Watchdog: a block the AI hasn't finished 30 ms after capture goes out raw, so you are never silent;
 after 3 late blocks in a row Cast switches to RNNoise.
 
