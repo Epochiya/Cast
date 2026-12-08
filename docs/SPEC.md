@@ -41,7 +41,6 @@ Goal: sound like a podcast mic from any mic, with one scan and zero knob-twiddli
 - Optional "Other voices" mode: Hush (background-speaker suppression; 16 kHz, so only enable when the user wants it, then run bandwidth extension after it).
 - Bandwidth extension: BBWEXNet (16 kHz -> 48 kHz). Auto-enabled when the scan detects a band-limited mic
   (headset/Bluetooth/laptop).
-- Offline only: Resemble Enhance (MIT) for "Studio Polish" on recordings.
 
 ## 4. Mic Scan (the "Podcast Clear" magic)
 Steps (~30 s): 8 s silence -> 15–20 s reading an on-screen script -> results.
@@ -85,7 +84,6 @@ Macro slider "Intensity": Subtle / Balanced / Broadcast scales stages 3–13 tog
 - Hotkeys: global mute, push-to-talk, cycle preset, toggle Cast on/off.
 - Mute overlay: small always-on-top indicator when muted (optional).
 - Monitor: hear yourself processed (headphones warning), adjustable sidetone level.
-- Recorder ("Studio" tab): record raw + processed at the same time; run Studio Polish (Resemble Enhance) offline; export WAV/FLAC.
 - Mini mode: floating pill with live meter, mute, preset name.
 - Tray menu: on/off, preset list, mute, open, quit. Tray icon changes when muted/off.
 - Presets: Podcast Clear (scanned), Gaming Chat, Natural, Streamer, Meeting; user presets export/import as JSON.
@@ -103,8 +101,7 @@ Screens:
 2. Scan: full-window guided flow, progress ring, live waveform, script text in large type.
 3. Results: grade cards, what-Cast-did list, tips, A/B toggle, Save.
 4. Chain: vertical list of stages, each with on/off, one-line description, main knob; "Advanced" reveals all knobs.
-5. Studio: recorder + Studio Polish + export.
-6. Settings: devices, engine choice, CPU/GPU, latency mode, hotkeys, startup, updates.
+5. Settings: devices, engine choice, CPU/GPU, latency mode, hotkeys, startup, updates.
 Speed rules:
 - Meters/waveforms drawn on <canvas> with requestAnimationFrame; data arrives max 60 Hz.
 - UI never waits on the engine; all commands are fire-and-forget with state echoed back.
@@ -123,5 +120,8 @@ Speed rules:
 5. Mic Scan + auto-preset + results screen.
 6. Bandwidth extension + other-voice mode.
 7. Tray, hotkeys, mini mode, per-mic profiles, per-app presets.
-8. Studio tab (recorder + Studio Polish).
-9. Polish, installer (bundles driver), updater.
+8. Polish, installer (bundles driver), updater.
+
+Scope (2026-12-08): live mic processing only. No recorder / Studio tab / Studio Polish
+(Resemble Enhance), and no Linux. The offline render harness (step 4) stays: it is a test tool
+for comparing models and presets on WAV files, not a user feature.
