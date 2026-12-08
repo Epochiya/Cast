@@ -30,8 +30,9 @@ enum Command {
         /// Part of the output's name (default: the first virtual cable found, e.g. "CABLE Input").
         #[arg(short, long)]
         output: Option<String>,
-        /// Noise removal: off, rnnoise, dfn3-ll (default, ~20 ms) or dfn3 (best, ~40 ms).
-        #[arg(short, long, default_value = "dfn3-ll")]
+        /// Noise removal: off, rnnoise (~10 ms, lightest), dfn3-ll (~20 ms, heavy on CPU) or
+        /// dfn3 (default: best quality, ~40 ms).
+        #[arg(short, long, default_value = "dfn3")]
         engine: EngineKind,
         /// Folder with the DeepFilterNet models (default: "models" next to cast.exe).
         #[arg(short, long)]
@@ -212,6 +213,9 @@ mod tests {
         let Command::Run { engine, seconds, .. } = cli.command else { panic!() };
         assert_eq!(engine, EngineKind::RnNoise);
         assert_eq!(seconds, Some(5));
+        let cli = Cli::try_parse_from(["cast", "run"]).unwrap();
+        let Command::Run { engine, .. } = cli.command else { panic!() };
+        assert_eq!(engine, EngineKind::DeepFilter, "default engine");
         assert!(Cli::try_parse_from(["cast", "run", "--engine", "bogus"]).is_err());
     }
 }

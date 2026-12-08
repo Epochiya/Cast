@@ -19,9 +19,9 @@ pub enum EngineKind {
     Off,
     /// RNNoise (nnnoiseless): tiny and fast, ~10 ms. Also the watchdog fallback.
     RnNoise,
-    /// DeepFilterNet3 low-latency model (no lookahead). The default.
+    /// DeepFilterNet3 low-latency model (no lookahead): ~20 ms less delay, but ~4x the CPU of `DeepFilter`.
     DeepFilterLl,
-    /// DeepFilterNet3 standard model (with lookahead): better, more delay.
+    /// DeepFilterNet3 standard model (with lookahead). The default: best quality per CPU.
     DeepFilter,
 }
 

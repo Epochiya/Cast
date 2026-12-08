@@ -33,9 +33,11 @@ Goal: sound like a podcast mic from any mic, with one scan and zero knob-twiddli
 
 ## 3. AI models (swappable "Engine" setting)
 - Ultra-low latency: RNNoise (nnnoiseless), ~10 ms.
-- Balanced (default): DeepFilterNet3, no-lookahead model, ~20 ms.
-- Quality: DeepFilterNet3 with lookahead (~40 ms) or Inworld Voice Isolator (Apache 2.0, 48 kHz).
-  Benchmark both with the harness and ship the winner as default.
+- Low latency: DeepFilterNet3, no-lookahead model, ~20 ms. Measured ~4x the CPU of standard DFN3
+  (~32% vs ~8% of a core on the dev PC), so it is not the default.
+- Default: DeepFilterNet3 with lookahead (~40 ms): best quality per CPU (decided 2026-12-08).
+- Candidate: Inworld Voice Isolator (Apache 2.0, 48 kHz). Benchmark against DFN3 with the harness;
+  ship the winner as default.
 - Candidate: DPDFNet (check license first).
 - Optional "Other voices" mode: Hush (background-speaker suppression; 16 kHz, so only enable when the user wants it, then run bandwidth extension after it).
 - Bandwidth extension: BBWEXNet (16 kHz -> 48 kHz). Auto-enabled when the scan detects a band-limited mic

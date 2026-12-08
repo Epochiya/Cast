@@ -34,7 +34,7 @@ impl Default for EngineConfig {
             input: None,
             output: None,
             buffer_ms: 20,
-            engine: EngineKind::DeepFilterLl,
+            engine: EngineKind::DeepFilter,
             models: PathBuf::from("models"),
         }
     }

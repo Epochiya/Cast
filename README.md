@@ -18,8 +18,11 @@ and writes the result to a virtual audio cable, with meters and latency/dropout 
 |---|---|---|---|
 | `off` | none | 0 ms | — |
 | `rnnoise` | RNNoise (nnnoiseless) | ~10 ms | ~1% |
-| `dfn3-ll` (default) | DeepFilterNet3, no lookahead | ~20 ms | ~30% |
-| `dfn3` | DeepFilterNet3 | ~40 ms | ~8% |
+| `dfn3-ll` | DeepFilterNet3, no lookahead | ~20 ms | ~30% |
+| `dfn3` (default) | DeepFilterNet3 | ~40 ms | ~8% |
+
+`dfn3` is the default: the better model at a quarter of the CPU. The ~20 ms it adds over `dfn3-ll`
+is not noticeable in calls or on stream.
 
 Watchdog: a block the AI hasn't finished 30 ms after capture goes out raw, so you are never silent;
 after 3 late blocks in a row Cast switches to RNNoise.
