@@ -47,7 +47,8 @@ impl Highpass {
             return;
         }
         for s in block.iter_mut() {
-            *s = self.filters[1].process(self.filters[0].process(*s));
+            let first = self.filters[0].process(*s);
+            *s = self.filters[1].process(first);
         }
     }
 }
@@ -159,8 +160,10 @@ impl Crossover {
     }
     #[inline]
     fn split(&mut self, x: f32) -> (f32, f32) {
-        let low = self.low[1].process(self.low[0].process(x));
-        let high = self.high[1].process(self.high[0].process(x));
+        let low = self.low[0].process(x);
+        let low = self.low[1].process(low);
+        let high = self.high[0].process(x);
+        let high = self.high[1].process(high);
         (low, high)
     }
 }
@@ -428,7 +431,8 @@ impl Agc {
     pub fn process(&mut self, block: &mut Block) -> f32 {
         let mut energy = 0.0f32;
         for &s in block.iter() {
-            let k = self.k[1].process(self.k[0].process(s));
+            let k = self.k[0].process(s);
+            let k = self.k[1].process(k);
             energy += k * k;
         }
         let lufs = -0.691 + 10.0 * (energy / BLOCK_SIZE as f32).max(1e-12).log10();
@@ -583,7 +587,8 @@ impl LoudnessMeter {
     pub fn process(&mut self, block: &Block) -> f32 {
         let mut energy = 0.0f32;
         for &s in block.iter() {
-            let k = self.k[1].process(self.k[0].process(s));
+            let k = self.k[0].process(s);
+            let k = self.k[1].process(k);
             energy += k * k;
         }
         let ms = energy / BLOCK_SIZE as f32;
