@@ -1,0 +1,10 @@
+[package]
+name = "cast-engine"
+description = "Cast real-time audio engine: mic -> processing -> virtual mic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cpal = "=0.15.3"
+rtrb = "0.3"
