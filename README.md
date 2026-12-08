@@ -18,12 +18,13 @@ No AI or DSP yet.
 ## Try it
 
 1. Install [VB-CABLE](https://vb-audio.com/Cable/) and reboot. (Cast's own virtual mic driver comes later.)
-2. Download `cast.exe` from the latest successful [build run](../../actions/workflows/build.yml) (artifact `cast-windows-x64`).
+2. Download `cast.exe` from the latest successful [build run](../../actions/workflows/build.yml) (artifact `cast-windows-x64`) and unzip it into `dist\`.
 3. In a terminal:
 
 ```powershell
-.\cast.exe list
-.\cast.exe run --input "Fantech"
+.\dist\cast.exe list
+.\dist\cast.exe run --input "Fantech"            # Enter stops it
+.\dist\cast.exe run --input "Fantech" --seconds 30
 ```
 
 4. In Discord/OBS, pick **CABLE Output** as the microphone.

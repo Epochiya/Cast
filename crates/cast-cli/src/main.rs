@@ -30,13 +30,16 @@ enum Command {
         /// Audio queued between mic and output, in ms. Lower = less delay, more risk of dropouts.
         #[arg(short, long, default_value_t = 20)]
         buffer_ms: u32,
+        /// Stop after this many seconds instead of waiting for Enter.
+        #[arg(short, long)]
+        seconds: Option<u64>,
     },
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
-        Command::Run { input, output, buffer_ms } => run(input, output, buffer_ms),
+        Command::Run { input, output, buffer_ms, seconds } => run(input, output, buffer_ms, seconds),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -65,7 +68,7 @@ fn list() -> cast_engine::Result<()> {
     Ok(())
 }
 
-fn run(input: Option<String>, output: Option<String>, buffer_ms: u32) -> cast_engine::Result<()> {
+fn run(input: Option<String>, output: Option<String>, buffer_ms: u32, seconds: Option<u64>) -> cast_engine::Result<()> {
     let output = match output {
         Some(o) => Some(o),
         None => Some(find_virtual_output().ok_or(
@@ -78,22 +81,28 @@ fn run(input: Option<String>, output: Option<String>, buffer_ms: u32) -> cast_en
     println!("Cast running (passthrough)");
     println!("  mic:    {}  [{}]", engine.input_name, engine.input_format);
     println!("  output: {}  [{}]", engine.output_name, engine.output_format);
-    println!("Press Enter to stop.\n");
+    match seconds {
+        Some(s) => println!("Running for {s} s.\n"),
+        None => println!("Press Enter to stop.\n"),
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
         thread::spawn(move || {
-            let _ = io::stdin().lock().lines().next();
-            stop.store(true, Ordering::Relaxed);
+            // Only a real line stops it; a closed stdin (scripts, services) must not.
+            if let Some(Ok(_)) = io::stdin().lock().lines().next() {
+                stop.store(true, Ordering::Relaxed);
+            }
         });
     }
 
     let started = Instant::now();
+    let deadline = seconds.map(Duration::from_secs);
     let mut worst_latency = 0.0f32;
     let mut slowest_block_us = 0.0f32;
     let mut last = engine.stats.snapshot();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && deadline.map_or(true, |d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
         last = engine.stats.snapshot();
         worst_latency = worst_latency.max(last.total_latency_ms());
