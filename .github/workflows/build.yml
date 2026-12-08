@@ -34,12 +34,7 @@ jobs:
       - name: Test
         env:
           CAST_MODELS: ${{ github.workspace }}/models
-        # Not --locked this once: step 2 adds dependencies, so CI resolves them and uploads the lockfile.
-        run: cargo test --workspace --release -- --nocapture
-      - uses: actions/upload-artifact@v5
-        with:
-          name: cargo-lock
-          path: Cargo.lock
+        run: cargo test --workspace --locked --release -- --nocapture
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
       - name: Build release

@@ -175,7 +175,7 @@ impl AiLink {
 
         while self.next_out <= seq {
             // Find the AI's result for `next_out`, dropping any that arrived after their deadline.
-            while self.pending.as_ref().map_or(true, |b| b.seq < self.next_out) {
+            while self.pending.as_ref().is_none_or(|b| b.seq < self.next_out) {
                 match self.from_ai.pop() {
                     Ok(b) => self.pending = Some(b),
                     Err(_) => {

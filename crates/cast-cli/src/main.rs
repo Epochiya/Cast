@@ -138,7 +138,7 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
     let mut slowest_block_us = 0.0f32;
     let mut slowest_ai_us = 0.0f32;
     let mut last = engine.stats.snapshot();
-    while !stop.load(Ordering::Relaxed) && deadline.map_or(true, |d| started.elapsed() < d) {
+    while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
         last = engine.stats.snapshot();
         worst_latency = worst_latency.max(last.total_latency_ms());
