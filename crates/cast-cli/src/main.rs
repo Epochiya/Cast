@@ -37,7 +37,8 @@ enum Command {
         /// Folder with the DeepFilterNet models (default: "models" next to cast.exe).
         #[arg(short, long)]
         models: Option<PathBuf>,
-        /// Audio queued between mic and output, in ms. Lower = less delay, more risk of dropouts.
+        /// Audio queued before the output, in ms. The AI must finish each block within it.
+        /// Lower = less delay, but more blocks go out raw (and below ~10 ms, dropouts).
         #[arg(short, long, default_value_t = 20)]
         buffer_ms: u32,
         /// Stop after this many seconds instead of waiting for Enter.
@@ -138,11 +139,16 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
     let mut worst_latency = 0.0f32;
     let mut slowest_block_us = 0.0f32;
     let mut slowest_ai_us = 0.0f32;
+    let mut lat = LatencyAverage::default();
     let mut last = engine.stats.snapshot();
     while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
         last = engine.stats.snapshot();
-        worst_latency = worst_latency.max(last.total_latency_ms());
+        // Skip the first half second while the queue fills.
+        if started.elapsed() > Duration::from_millis(500) {
+            lat.add(&last);
+            worst_latency = worst_latency.max(last.total_latency_ms());
+        }
         slowest_block_us = slowest_block_us.max(last.process_us_max);
         slowest_ai_us = slowest_ai_us.max(last.ai_us_max);
         print!("\r{}", meter_line(&last));
@@ -167,9 +173,49 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
             last.ai_misses, last.ai_skipped, last.ai_errors
         );
     }
-    println!("  worst latency:     {worst_latency:.1} ms (devices + AI wait + model delay + queue)");
+    if let Some(avg) = lat.average() {
+        println!(
+            "  latency:           {:.1} ms average, {worst_latency:.1} ms worst",
+            avg.input + avg.queue + avg.model + avg.output
+        );
+        println!(
+            "    = mic device {:.1} + queue {:.1} + model {:.1} + output device {:.1} ms (averages)",
+            avg.input, avg.queue, avg.model, avg.output
+        );
+    }
     println!("  slowest block:     {slowest_block_us:.1} us on the audio thread");
     Ok(())
+}
+
+/// Running sums of each latency part, for the end-of-run breakdown.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+struct LatencyAverage {
+    input: f32,
+    queue: f32,
+    model: f32,
+    output: f32,
+    n: u32,
+}
+
+impl LatencyAverage {
+    fn add(&mut self, s: &StatsSnapshot) {
+        self.input += s.input_latency_ms;
+        self.queue += s.buffered_ms;
+        self.model += s.engine.algorithmic_latency_ms();
+        self.output += s.output_latency_ms;
+        self.n += 1;
+    }
+
+    fn average(&self) -> Option<LatencyAverage> {
+        let n = self.n as f32;
+        (self.n > 0).then(|| LatencyAverage {
+            input: self.input / n,
+            queue: self.queue / n,
+            model: self.model / n,
+            output: self.output / n,
+            n: self.n,
+        })
+    }
 }
 
 fn meter_line(s: &StatsSnapshot) -> String {

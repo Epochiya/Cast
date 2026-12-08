@@ -7,12 +7,12 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::ai::{self, AiLink, AiThread};
+use crate::ai::{self, AiReceiver, AiSender, AiThread, Block, FALLBACK_AFTER};
 use crate::devices::{find_device, pick_config};
 use crate::{EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
-/// Half a second of slack between the input and output callbacks.
-const RING_CAPACITY: usize = SAMPLE_RATE as usize / 2;
+/// Raw blocks queued between mic and output: 640 ms of slack.
+const RAW_QUEUE_BLOCKS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -20,7 +20,8 @@ pub struct EngineConfig {
     pub input: Option<String>,
     /// Substring of the output's name (the virtual cable); `None` = Windows default output.
     pub output: Option<String>,
-    /// Audio kept queued between mic and output to absorb callback jitter.
+    /// Audio kept queued before the output. Covers mic/output callback jitter and the AI's
+    /// processing time: a block the AI hasn't finished by then goes out raw.
     pub buffer_ms: u32,
     /// AI denoiser.
     pub engine: EngineKind,
@@ -70,30 +71,31 @@ impl Engine {
         let out_cfg: StreamConfig = out_sc.config();
 
         let stats = Arc::new(Stats::default());
-        let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
-        let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000).clamp(BLOCK_SIZE, RING_CAPACITY / 4);
+        let (raw_tx, raw_rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
+        let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000)
+            .clamp(BLOCK_SIZE / 2, RAW_QUEUE_BLOCKS * BLOCK_SIZE / 4);
 
-        let (ai_thread, ai_link) = if config.engine == EngineKind::Off {
+        let (ai_thread, ai_tx, ai_rx) = if config.engine == EngineKind::Off {
             stats.set_engine(EngineKind::Off);
-            (None, None)
+            (None, None, None)
         } else {
-            let (t, l) = ai::start(config.engine, config.models.clone(), stats.clone())?;
-            (Some(t), Some(l))
+            let (t, s, r) = ai::start(config.engine, config.models.clone(), stats.clone())?;
+            (Some(t), Some(s), Some(r))
         };
 
-        let sink = InputSink::new(processor, producer, stats.clone(), ai_link);
-        let source = OutputSource::new(consumer, stats.clone(), target);
+        let sink = InputSink::new(raw_tx, ai_tx, stats.clone());
+        let source = OutputSource::new(raw_rx, ai_rx, processor, stats.clone(), target);
 
         let input_stream = match in_sc.sample_format() {
-            SampleFormat::F32 => build_input::<f32, _>(&input, &in_cfg, sink)?,
-            SampleFormat::I16 => build_input::<i16, _>(&input, &in_cfg, sink)?,
-            SampleFormat::I32 => build_input::<i32, _>(&input, &in_cfg, sink)?,
+            SampleFormat::F32 => build_input::<f32>(&input, &in_cfg, sink)?,
+            SampleFormat::I16 => build_input::<i16>(&input, &in_cfg, sink)?,
+            SampleFormat::I32 => build_input::<i32>(&input, &in_cfg, sink)?,
             f => return Err(format!("unsupported input format {f}").into()),
         };
         let output_stream = match out_sc.sample_format() {
-            SampleFormat::F32 => build_output::<f32>(&output, &out_cfg, source)?,
-            SampleFormat::I16 => build_output::<i16>(&output, &out_cfg, source)?,
-            SampleFormat::I32 => build_output::<i32>(&output, &out_cfg, source)?,
+            SampleFormat::F32 => build_output::<f32, _>(&output, &out_cfg, source)?,
+            SampleFormat::I16 => build_output::<i16, _>(&output, &out_cfg, source)?,
+            SampleFormat::I32 => build_output::<i32, _>(&output, &out_cfg, source)?,
             f => return Err(format!("unsupported output format {f}").into()),
         };
 
@@ -114,11 +116,10 @@ impl Engine {
     }
 }
 
-fn build_input<T, P>(device: &Device, config: &StreamConfig, mut sink: InputSink<P>) -> Result<Stream>
+fn build_input<T>(device: &Device, config: &StreamConfig, mut sink: InputSink) -> Result<Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
-    P: Processor,
 {
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
@@ -136,9 +137,10 @@ where
     Ok(stream)
 }
 
-fn build_output<T>(device: &Device, config: &StreamConfig, mut source: OutputSource) -> Result<Stream>
+fn build_output<T, P>(device: &Device, config: &StreamConfig, mut source: OutputSource<P>) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
+    P: Processor,
 {
     let channels = config.channels as usize;
     let stream = device.build_output_stream(
@@ -156,20 +158,20 @@ where
     Ok(stream)
 }
 
-/// Mic side: downmix to mono, cut into 10 ms blocks, hand them to the AI (if any), queue the results.
-struct InputSink<P> {
+/// Mic side: downmix to mono, cut into numbered 10 ms blocks, send each to the output queue and
+/// the AI. Nothing else: no waiting on either.
+struct InputSink {
     block: [f32; BLOCK_SIZE],
     fill: usize,
     seq: u64,
-    processor: P,
-    producer: Producer<f32>,
+    raw_tx: Producer<Block>,
+    ai_tx: Option<AiSender>,
     stats: Arc<Stats>,
-    ai: Option<AiLink>,
 }
 
-impl<P: Processor> InputSink<P> {
-    fn new(processor: P, producer: Producer<f32>, stats: Arc<Stats>, ai: Option<AiLink>) -> Self {
-        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, processor, producer, stats, ai }
+impl InputSink {
+    fn new(raw_tx: Producer<Block>, ai_tx: Option<AiSender>, stats: Arc<Stats>) -> Self {
+        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, raw_tx, ai_tx, stats }
     }
 
     fn write_interleaved<T>(&mut self, data: &[T], channels: usize)
@@ -186,107 +188,157 @@ impl<P: Processor> InputSink<P> {
             self.fill += 1;
             if self.fill == BLOCK_SIZE {
                 self.fill = 0;
-                self.run_block();
+                self.send_block();
             }
         }
         self.stats.in_peak.fetch_max(peak);
     }
 
-    fn run_block(&mut self) {
-        let seq = self.seq;
+    fn send_block(&mut self) {
+        let block = Block { seq: self.seq, data: self.block };
         self.seq += 1;
-        let Self { block, processor, producer, stats, ai, .. } = self;
-        let stats: &Stats = stats;
-        match ai {
-            Some(link) => link.step(seq, block, stats, |b| emit(processor, producer, stats, b)),
-            None => emit(processor, producer, stats, block),
+        if let Some(ai) = &mut self.ai_tx {
+            ai.send(block, &self.stats);
+        }
+        if self.raw_tx.push(block).is_err() {
+            self.stats.overruns.fetch_add(1, Relaxed);
         }
     }
 }
 
-/// Run the audio-thread processor on a released block and queue it for the output.
-fn emit<P: Processor>(processor: &mut P, producer: &mut Producer<f32>, stats: &Stats, block: &[f32; BLOCK_SIZE]) {
-    let mut block = *block;
-    let t = Instant::now();
-    processor.process(&mut block);
-    stats.process_ns_max.fetch_max(t.elapsed().as_nanos() as u64, Relaxed);
-    stats.blocks.fetch_add(1, Relaxed);
-
-    // Whole blocks only, so a full ring drops a clean 10 ms instead of tearing one.
-    match producer.write_chunk_uninit(BLOCK_SIZE) {
-        Ok(chunk) => {
-            chunk.fill_from_iter(block.iter().copied());
-        }
-        Err(_) => {
-            stats.overruns.fetch_add(1, Relaxed);
-        }
-    }
-}
-
-/// Output side: keep about `target` samples queued and copy mono to every output channel.
-struct OutputSource {
-    consumer: Consumer<f32>,
+/// Output side: keep about `target` samples queued, and when each block is due play the AI's
+/// version if it is ready, otherwise the raw block (the watchdog: never silent, never waiting).
+struct OutputSource<P> {
+    raw_rx: Consumer<Block>,
+    ai: Option<AiReceiver>,
+    /// Earliest AI result not yet matched to a raw block.
+    pending: Option<Block>,
+    processor: P,
     stats: Arc<Stats>,
+    current: [f32; BLOCK_SIZE],
+    /// Next sample of `current` to play; `BLOCK_SIZE` = need a new block.
+    pos: usize,
     target: usize,
-    /// Above this the input clock has run ahead of the output clock: trim back to `target`.
+    /// Above this the mic clock has run ahead of the output clock: trim back to `target`.
     max_fill: usize,
     /// Playing silence until `target` samples are queued (at start and after running dry).
     priming: bool,
+    late_in_row: u32,
 }
 
-impl OutputSource {
-    fn new(consumer: Consumer<f32>, stats: Arc<Stats>, target: usize) -> Self {
-        Self { consumer, stats, target, max_fill: target + 3 * BLOCK_SIZE, priming: true }
+impl<P: Processor> OutputSource<P> {
+    fn new(raw_rx: Consumer<Block>, ai: Option<AiReceiver>, processor: P, stats: Arc<Stats>, target: usize) -> Self {
+        Self {
+            raw_rx,
+            ai,
+            pending: None,
+            processor,
+            stats,
+            current: [0.0; BLOCK_SIZE],
+            pos: BLOCK_SIZE,
+            target,
+            max_fill: target + 3 * BLOCK_SIZE,
+            priming: true,
+            late_in_row: 0,
+        }
+    }
+
+    /// Samples queued: what is left of the current block plus whole raw blocks waiting.
+    fn queued(&self) -> usize {
+        (BLOCK_SIZE - self.pos) + self.raw_rx.slots() * BLOCK_SIZE
     }
 
     fn render<T: Sample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize) {
         let frames = data.len() / channels;
-        let mut avail = self.consumer.slots();
 
-        if avail > self.max_fill + frames {
-            // Step 1 drift handling: drop the excess (a tiny skip). Later: resample instead.
-            let excess = avail - self.target - frames;
-            if let Ok(chunk) = self.consumer.read_chunk(excess) {
-                chunk.commit_all();
-            }
-            self.stats.drift_drops.fetch_add(excess as u64, Relaxed);
-            avail -= excess;
+        // Mic clock running ahead: drop whole blocks (a 10 ms skip). Later: resample instead.
+        while self.queued() >= self.max_fill + frames + BLOCK_SIZE
+            && self.queued() - BLOCK_SIZE >= self.target + frames
+            && self.raw_rx.pop().is_ok()
+        {
+            self.stats.drift_drops.fetch_add(BLOCK_SIZE as u64, Relaxed);
         }
-        self.stats.buffered.store(avail as u32, Relaxed);
+        self.stats.buffered.store(self.queued() as u32, Relaxed);
 
-        if self.priming && avail >= self.target {
+        if self.priming && self.queued() >= self.target {
             self.priming = false;
         }
 
         let mut peak = 0.0f32;
         let mut ran_dry = false;
         for frame in data.chunks_exact_mut(channels) {
+            if !self.priming && self.pos == BLOCK_SIZE && !self.next_block() {
+                ran_dry = true;
+                self.priming = true;
+            }
             let s = if self.priming {
                 0.0
             } else {
-                match self.consumer.pop() {
-                    Ok(s) => s,
-                    Err(_) => {
-                        ran_dry = true;
-                        self.priming = true;
-                        0.0
-                    }
-                }
+                let s = self.current[self.pos];
+                self.pos += 1;
+                s
             };
             peak = peak.max(s.abs());
-            let v = T::from_sample(s);
-            frame.fill(v);
+            frame.fill(T::from_sample(s));
         }
         if ran_dry {
             self.stats.underruns.fetch_add(1, Relaxed);
         }
         self.stats.out_peak.fetch_max(peak);
     }
+
+    /// Load the next due block into `current`. False if the mic has nothing queued.
+    fn next_block(&mut self) -> bool {
+        let Ok(raw) = self.raw_rx.pop() else { return false };
+        let mut block = raw.data;
+
+        if let Some(ai) = &mut self.ai {
+            // Drop AI results for blocks that already went out raw.
+            while self.pending.as_ref().is_none_or(|b| b.seq < raw.seq) {
+                match ai.rx.pop() {
+                    Ok(b) => self.pending = Some(b),
+                    Err(_) => {
+                        self.pending = None;
+                        break;
+                    }
+                }
+            }
+            match &self.pending {
+                Some(b) if b.seq == raw.seq => {
+                    block = b.data;
+                    self.pending = None;
+                    self.late_in_row = 0;
+                }
+                _ => {
+                    // Not ready in time: raw goes out.
+                    self.stats.ai_misses.fetch_add(1, Relaxed);
+                    self.late_in_row += 1;
+                    if self.late_in_row >= FALLBACK_AFTER
+                        && ai.can_fallback
+                        && !ai.shared.fallback.swap(true, Relaxed)
+                    {
+                        self.stats.fallbacks.fetch_add(1, Relaxed);
+                        self.stats.set_engine(EngineKind::RnNoise);
+                    }
+                }
+            }
+        }
+
+        let t = Instant::now();
+        self.processor.process(&mut block);
+        self.stats.process_ns_max.fetch_max(t.elapsed().as_nanos() as u64, Relaxed);
+        self.stats.blocks.fetch_add(1, Relaxed);
+        self.current = block;
+        self.pos = 0;
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::testing::{fake, FakeAi};
+    use crate::Passthrough;
 
     struct Gain(f32);
     impl Processor for Gain {
@@ -295,20 +347,41 @@ mod tests {
         }
     }
 
-    fn pipe(target: usize) -> (InputSink<Gain>, OutputSource, Arc<Stats>) {
+    fn pipe<P: Processor>(target: usize, processor: P) -> (InputSink, OutputSource<P>, Arc<Stats>) {
         let stats = Arc::new(Stats::default());
-        let (p, c) = RingBuffer::<f32>::new(RING_CAPACITY);
-        (InputSink::new(Gain(2.0), p, stats.clone(), None), OutputSource::new(c, stats.clone(), target), stats)
+        let (tx, rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
+        (InputSink::new(tx, None, stats.clone()), OutputSource::new(rx, None, processor, stats.clone(), target), stats)
+    }
+
+    fn ai_pipe(target: usize) -> (InputSink, OutputSource<Passthrough>, FakeAi, Arc<Stats>) {
+        let stats = Arc::new(Stats::default());
+        let (tx, rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
+        let (sender, receiver, ai) = fake(true);
+        let sink = InputSink::new(tx, Some(sender), stats.clone());
+        let source = OutputSource::new(rx, Some(receiver), Passthrough, stats.clone(), target);
+        (sink, source, ai, stats)
+    }
+
+    /// Mono blocks whose samples all equal the block number + `base`.
+    fn capture(sink: &mut InputSink, blocks: std::ops::Range<u64>, base: f32) {
+        for n in blocks {
+            sink.write_interleaved(&[base + n as f32; BLOCK_SIZE], 1);
+        }
+    }
+
+    /// First sample of each block played.
+    fn play_blocks<P: Processor>(source: &mut OutputSource<P>, blocks: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; blocks * BLOCK_SIZE];
+        source.render(&mut out, 1);
+        out.chunks(BLOCK_SIZE).map(|b| b[0]).collect()
     }
 
     #[test]
-    fn downmixes_blocks_and_processes() {
-        let (mut sink, mut source, stats) = pipe(BLOCK_SIZE);
-        // Stereo 0.1 / 0.3 -> mono 0.2 -> gain 2 -> 0.4. Feed 1.5 blocks: only one is released.
-        let input: Vec<f32> = [0.1f32, 0.3].repeat(BLOCK_SIZE * 3 / 2);
-        sink.write_interleaved(&input, 2);
-        assert_eq!(stats.blocks.load(Relaxed), 1);
-        assert_eq!(source.consumer.slots(), BLOCK_SIZE);
+    fn downmixes_and_processes_at_the_output() {
+        let (mut sink, mut source, stats) = pipe(BLOCK_SIZE, Gain(2.0));
+        // Stereo 0.1 / 0.3 -> mono 0.2 -> gain 2 -> 0.4. 1.5 blocks in: one block queued.
+        sink.write_interleaved(&[0.1f32, 0.3].repeat(BLOCK_SIZE * 3 / 2), 2);
+        assert_eq!(source.raw_rx.slots(), 1);
 
         let mut out = vec![0.0f32; BLOCK_SIZE * 2];
         source.render(&mut out, 2);
@@ -321,39 +394,68 @@ mod tests {
 
     #[test]
     fn primes_with_silence_then_counts_underrun() {
-        let (mut sink, mut source, stats) = pipe(2 * BLOCK_SIZE);
-        sink.write_interleaved(&vec![0.25f32; BLOCK_SIZE], 1);
-
+        let (mut sink, mut source, stats) = pipe(2 * BLOCK_SIZE, Passthrough);
+        capture(&mut sink, 0..1, 0.5);
         // One block queued, target is two: still priming, silence, no underrun.
-        let mut out = vec![1.0f32; 100];
-        source.render(&mut out, 1);
-        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(play_blocks(&mut source, 1), vec![0.0]);
         assert_eq!(stats.underruns.load(Relaxed), 0);
 
-        sink.write_interleaved(&vec![0.25f32; BLOCK_SIZE], 1);
-        let mut out = vec![0.0f32; 3 * BLOCK_SIZE];
-        source.render(&mut out, 1);
-        assert!(out[..2 * BLOCK_SIZE].iter().all(|&s| (s - 0.5).abs() < 1e-6));
-        assert!(out[2 * BLOCK_SIZE..].iter().all(|&s| s == 0.0));
+        capture(&mut sink, 1..2, 0.5);
+        assert_eq!(play_blocks(&mut source, 3), vec![0.5, 1.5, 0.0]);
         assert_eq!(stats.underruns.load(Relaxed), 1);
     }
 
     #[test]
     fn trims_buildup_from_clock_drift() {
-        let (mut sink, mut source, stats) = pipe(BLOCK_SIZE);
-        sink.write_interleaved(&vec![0.1f32; 10 * BLOCK_SIZE], 1);
-        let mut out = vec![0.0f32; BLOCK_SIZE];
-        source.render(&mut out, 1);
+        let (mut sink, mut source, stats) = pipe(BLOCK_SIZE, Passthrough);
+        capture(&mut sink, 0..10, 0.0);
+        let played = play_blocks(&mut source, 1);
         assert!(stats.drift_drops.load(Relaxed) > 0);
-        assert_eq!(source.consumer.slots(), BLOCK_SIZE, "trimmed back to target after playing");
+        assert!(played[0] > 0.0, "skipped the oldest blocks");
+        assert!(source.queued() <= BLOCK_SIZE + 3 * BLOCK_SIZE + BLOCK_SIZE);
     }
 
     #[test]
-    fn full_ring_drops_whole_blocks() {
-        let (mut sink, source, stats) = pipe(BLOCK_SIZE);
-        let blocks_that_fit = RING_CAPACITY / BLOCK_SIZE;
-        sink.write_interleaved(&vec![0.1f32; (blocks_that_fit + 2) * BLOCK_SIZE], 1);
+    fn full_queue_drops_whole_blocks() {
+        let (mut sink, source, stats) = pipe(BLOCK_SIZE, Passthrough);
+        capture(&mut sink, 0..(RAW_QUEUE_BLOCKS as u64 + 2), 0.0);
         assert_eq!(stats.overruns.load(Relaxed), 2);
-        assert_eq!(source.consumer.slots(), blocks_that_fit * BLOCK_SIZE);
+        assert_eq!(source.raw_rx.slots(), RAW_QUEUE_BLOCKS);
+    }
+
+    #[test]
+    fn plays_ai_results_that_are_ready_in_time() {
+        let (mut sink, mut source, mut ai, stats) = ai_pipe(BLOCK_SIZE);
+        capture(&mut sink, 0..3, 0.0);
+        ai.run(1000.0);
+        assert_eq!(play_blocks(&mut source, 3), vec![1000.0, 1001.0, 1002.0]);
+        assert_eq!(stats.ai_misses.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn late_ai_block_goes_out_raw_and_later_ones_resume() {
+        let (mut sink, mut source, mut ai, stats) = ai_pipe(BLOCK_SIZE);
+        capture(&mut sink, 0..2, 0.0);
+        // Block 0 is due before the AI finishes it.
+        assert_eq!(play_blocks(&mut source, 1), vec![0.0]);
+        ai.run(1000.0); // results for 0 (now stale) and 1
+        capture(&mut sink, 2..3, 0.0);
+        ai.run(1000.0);
+        assert_eq!(play_blocks(&mut source, 2), vec![1001.0, 1002.0]);
+        assert_eq!(stats.ai_misses.load(Relaxed), 1);
+        assert_eq!(stats.fallbacks.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn stalled_ai_never_silences_and_falls_back() {
+        let (mut sink, mut source, mut ai, stats) = ai_pipe(BLOCK_SIZE);
+        capture(&mut sink, 0..4, 0.0);
+        ai.lose_all();
+        assert_eq!(play_blocks(&mut source, 4), vec![0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(stats.ai_misses.load(Relaxed), 4);
+        assert_eq!(stats.underruns.load(Relaxed), 0);
+        assert!(source.ai.as_ref().unwrap().shared.fallback.load(Relaxed));
+        assert_eq!(stats.fallbacks.load(Relaxed), 1);
+        assert_eq!(stats.snapshot().engine, EngineKind::RnNoise);
     }
 }

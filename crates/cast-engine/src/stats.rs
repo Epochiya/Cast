@@ -47,14 +47,12 @@ pub struct Stats {
     pub engine: AtomicU8,
     /// Times the watchdog switched to RNNoise.
     pub fallbacks: AtomicU64,
-    /// Blocks the AI missed the deadline for; raw audio went out instead.
+    /// Blocks the AI had not finished when they were due; raw audio went out instead.
     pub ai_misses: AtomicU64,
     /// Blocks the AI skipped to catch up after falling behind.
     pub ai_skipped: AtomicU64,
     /// Blocks where the model returned an error (raw passed through).
     pub ai_errors: AtomicU64,
-    /// Blocks between capture and release of the last AI result.
-    pub ai_wait_blocks: AtomicU32,
     pub ai_ns_max: AtomicU64,
     pub ai_ns_total: AtomicU64,
     pub ai_blocks: AtomicU64,
@@ -77,7 +75,6 @@ pub struct StatsSnapshot {
     pub ai_misses: u64,
     pub ai_skipped: u64,
     pub ai_errors: u64,
-    pub ai_wait_ms: f32,
     /// Slowest model call since the last read.
     pub ai_us_max: f32,
     /// Average model call over the whole run.
@@ -85,14 +82,10 @@ pub struct StatsSnapshot {
 }
 
 impl StatsSnapshot {
-    /// Mic-to-virtual-mic delay: input device + waiting for the AI + the model's own delay
-    /// + output queue + output device.
+    /// Mic-to-virtual-mic delay: input device + queue (the AI works inside this window)
+    /// + the model's own delay + output device.
     pub fn total_latency_ms(&self) -> f32 {
-        self.input_latency_ms
-            + self.ai_wait_ms
-            + self.engine.algorithmic_latency_ms()
-            + self.buffered_ms
-            + self.output_latency_ms
+        self.input_latency_ms + self.buffered_ms + self.engine.algorithmic_latency_ms() + self.output_latency_ms
     }
 
     /// Model time per 10 ms block as a fraction of real time (1.0 = just keeping up).
@@ -122,7 +115,6 @@ impl Stats {
             ai_misses: self.ai_misses.load(Relaxed),
             ai_skipped: self.ai_skipped.load(Relaxed),
             ai_errors: self.ai_errors.load(Relaxed),
-            ai_wait_ms: self.ai_wait_blocks.load(Relaxed) as f32 * 10.0,
             ai_us_max: self.ai_ns_max.swap(0, Relaxed) as f32 / 1000.0,
             ai_us_avg: if ai_blocks == 0 {
                 0.0
@@ -180,7 +172,7 @@ mod tests {
         s.record_ai_time(Duration::from_micros(1000));
         s.record_ai_time(Duration::from_micros(3000));
         s.set_engine(EngineKind::DeepFilterLl);
-        s.ai_wait_blocks.store(1, Relaxed);
+        s.buffered.store(480, Relaxed); // 10 ms queued
         let snap = s.snapshot();
         assert!((snap.ai_us_avg - 2000.0).abs() < 1.0);
         assert!((snap.ai_us_max - 3000.0).abs() < 1.0);

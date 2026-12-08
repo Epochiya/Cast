@@ -1,12 +1,8 @@
-//! The AI thread and the audio-side watchdog that feeds it.
+//! The AI thread: takes raw 10 ms blocks, denoises them, hands them back.
 //!
-//! Audio thread, every 10 ms block `n`:
-//!   1. keeps the raw block in a short history and sends it to the AI thread,
-//!   2. releases the oldest unreleased block: the AI's processed version if it has arrived, or,
-//!      once it is `DEADLINE_BLOCKS` late, the raw version (so the user is never silent),
-//!   3. after `FALLBACK_AFTER` late blocks in a row, asks the AI thread to switch to RNNoise.
-//!
-//! The AI thread may allocate and take its time; the audio thread never waits for it.
+//! It may allocate and take its time; neither audio thread ever waits for it. The output side
+//! (see `engine::OutputSource`) plays the AI's version of each block if it is ready when the block
+//! is due, and the raw block if not, and asks for the RNNoise fallback when the AI keeps missing.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -19,12 +15,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::denoise::{self, Denoiser, EngineKind, RnNoise};
 use crate::{Result, Stats, BLOCK_SIZE};
 
-/// How late (in blocks after it was captured) a block may be before raw audio is sent instead.
-pub(crate) const DEADLINE_BLOCKS: u64 = 3;
 /// Late blocks in a row before falling back from the chosen model to RNNoise.
 pub(crate) const FALLBACK_AFTER: u32 = 3;
-/// Raw blocks kept for the deadline path. Must exceed `DEADLINE_BLOCKS`.
-const HISTORY: usize = 8;
+/// Blocks queued for the AI beyond which it skips ahead: those would go out raw anyway.
+const MAX_BACKLOG: usize = 4;
 /// Queue depth both ways between the threads.
 const QUEUE_BLOCKS: usize = 16;
 
@@ -56,8 +50,35 @@ impl Drop for AiThread {
     }
 }
 
+/// Input-thread end: send raw blocks.
+pub(crate) struct AiSender {
+    tx: Producer<Block>,
+    thread: Thread,
+}
+
+impl AiSender {
+    pub(crate) fn send(&mut self, block: Block, stats: &Stats) {
+        if self.tx.push(block).is_err() {
+            stats.ai_skipped.fetch_add(1, Relaxed);
+        }
+        self.thread.unpark();
+    }
+}
+
+/// Output-thread end: collect results, and switch the AI to RNNoise when asked.
+pub(crate) struct AiReceiver {
+    pub rx: Consumer<Block>,
+    pub shared: Arc<AiShared>,
+    /// False when the chosen engine already is RNNoise.
+    pub can_fallback: bool,
+}
+
 /// Start the AI thread with `kind`. Models load on that thread; load errors come back here.
-pub(crate) fn start(kind: EngineKind, models: PathBuf, stats: Arc<Stats>) -> Result<(AiThread, AiLink)> {
+pub(crate) fn start(
+    kind: EngineKind,
+    models: PathBuf,
+    stats: Arc<Stats>,
+) -> Result<(AiThread, AiSender, AiReceiver)> {
     let (to_ai, ai_rx) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
     let (ai_tx, from_ai) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
     let shared = Arc::new(AiShared::default());
@@ -85,8 +106,9 @@ pub(crate) fn start(kind: EngineKind, models: PathBuf, stats: Arc<Stats>) -> Res
         Err(_) => return Err("AI thread exited while loading the model".into()),
     }
 
-    let link = AiLink::new(to_ai, from_ai, handle.thread().clone(), shared.clone(), kind != EngineKind::RnNoise);
-    Ok((AiThread { handle: Some(handle), shared }, link))
+    let sender = AiSender { tx: to_ai, thread: handle.thread().clone() };
+    let receiver = AiReceiver { rx: from_ai, shared: shared.clone(), can_fallback: kind != EngineKind::RnNoise };
+    Ok((AiThread { handle: Some(handle), shared }, sender, receiver))
 }
 
 fn ai_loop(
@@ -98,8 +120,7 @@ fn ai_loop(
     stats: &Stats,
 ) {
     while !shared.shutdown.load(Relaxed) {
-        // Anything this far behind will be released raw anyway: skip it and catch up.
-        while rx.slots() > DEADLINE_BLOCKS as usize {
+        while rx.slots() > MAX_BACKLOG {
             let _ = rx.pop();
             stats.ai_skipped.fetch_add(1, Relaxed);
         }
@@ -120,173 +141,43 @@ fn ai_loop(
         }
         stats.record_ai_time(t.elapsed());
 
-        // A full queue means the audio side stopped draining (shutting down): drop.
+        // A full queue means the output side stopped draining (shutting down): drop.
         let _ = tx.push(block);
     }
 }
 
-/// Audio-thread end of the AI link. Never blocks.
-pub(crate) struct AiLink {
-    to_ai: Producer<Block>,
-    from_ai: Consumer<Block>,
-    ai_thread: Thread,
-    shared: Arc<AiShared>,
-    can_fallback: bool,
-    history: Box<[[f32; BLOCK_SIZE]; HISTORY]>,
-    pending: Option<Block>,
-    next_out: u64,
-    late_in_row: u32,
-}
-
-impl AiLink {
-    fn new(
-        to_ai: Producer<Block>,
-        from_ai: Consumer<Block>,
-        ai_thread: Thread,
-        shared: Arc<AiShared>,
-        can_fallback: bool,
-    ) -> Self {
-        Self {
-            to_ai,
-            from_ai,
-            ai_thread,
-            shared,
-            can_fallback,
-            history: Box::new([[0.0; BLOCK_SIZE]; HISTORY]),
-            pending: None,
-            next_out: 0,
-            late_in_row: 0,
-        }
-    }
-
-    /// Hand raw block `seq` to the AI and pass every block that is ready (in order) to `emit`.
-    pub(crate) fn step(
-        &mut self,
-        seq: u64,
-        raw: &[f32; BLOCK_SIZE],
-        stats: &Stats,
-        mut emit: impl FnMut(&[f32; BLOCK_SIZE]),
-    ) {
-        self.history[(seq % HISTORY as u64) as usize] = *raw;
-        if self.to_ai.push(Block { seq, data: *raw }).is_err() {
-            stats.ai_skipped.fetch_add(1, Relaxed);
-        }
-        self.ai_thread.unpark();
-
-        while self.next_out <= seq {
-            // Find the AI's result for `next_out`, dropping any that arrived after their deadline.
-            while self.pending.as_ref().is_none_or(|b| b.seq < self.next_out) {
-                match self.from_ai.pop() {
-                    Ok(b) => self.pending = Some(b),
-                    Err(_) => {
-                        self.pending = None;
-                        break;
-                    }
-                }
-            }
-
-            let lag = seq - self.next_out;
-            match &self.pending {
-                Some(b) if b.seq == self.next_out => {
-                    stats.ai_wait_blocks.store(lag as u32, Relaxed);
-                    self.late_in_row = 0;
-                    emit(&b.data);
-                    self.pending = None;
-                }
-                _ if lag >= DEADLINE_BLOCKS => {
-                    stats.ai_misses.fetch_add(1, Relaxed);
-                    self.late_in_row += 1;
-                    if self.late_in_row >= FALLBACK_AFTER
-                        && self.can_fallback
-                        && !self.shared.fallback.swap(true, Relaxed)
-                    {
-                        stats.fallbacks.fetch_add(1, Relaxed);
-                        stats.set_engine(EngineKind::RnNoise);
-                    }
-                    emit(&self.history[(self.next_out % HISTORY as u64) as usize]);
-                }
-                _ => break,
-            }
-            self.next_out += 1;
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
 
-    struct Rig {
-        link: AiLink,
-        ai_rx: Consumer<Block>,
-        ai_tx: Producer<Block>,
-        stats: Stats,
+    /// Both ends of the AI link without a thread; the test plays the AI.
+    pub(crate) struct FakeAi {
+        pub inbox: Consumer<Block>,
+        pub outbox: Producer<Block>,
     }
 
-    fn rig() -> Rig {
-        let (to_ai, ai_rx) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
-        let (ai_tx, from_ai) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
-        let link = AiLink::new(to_ai, from_ai, thread::current(), Arc::new(AiShared::default()), true);
-        Rig { link, ai_rx, ai_tx, stats: Stats::default() }
+    pub(crate) fn fake(can_fallback: bool) -> (AiSender, AiReceiver, FakeAi) {
+        let (to_ai, inbox) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
+        let (outbox, from_ai) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
+        (
+            AiSender { tx: to_ai, thread: thread::current() },
+            AiReceiver { rx: from_ai, shared: Arc::new(AiShared::default()), can_fallback },
+            FakeAi { inbox, outbox },
+        )
     }
 
-    fn raw(v: f32) -> [f32; BLOCK_SIZE] {
-        [v; BLOCK_SIZE]
-    }
-
-    impl Rig {
-        /// Capture block `seq` (value = seq) and return the first sample of every released block.
-        fn capture(&mut self, seq: u64) -> Vec<f32> {
-            let mut out = Vec::new();
-            let r = raw(seq as f32);
-            self.link.step(seq, &r, &self.stats, |b| out.push(b[0]));
-            out
-        }
-        /// Fake AI: process everything queued by adding 1000.
-        fn run_ai(&mut self) {
-            while let Ok(mut b) = self.ai_rx.pop() {
-                b.data.iter_mut().for_each(|s| *s += 1000.0);
-                self.ai_tx.push(b).unwrap();
+    impl FakeAi {
+        /// Process everything queued by adding `add` to every sample.
+        pub(crate) fn run(&mut self, add: f32) {
+            while let Ok(mut b) = self.inbox.pop() {
+                b.data.iter_mut().for_each(|s| *s += add);
+                self.outbox.push(b).unwrap();
             }
         }
-    }
 
-    #[test]
-    fn processed_blocks_come_out_in_order_one_block_later() {
-        let mut r = rig();
-        assert_eq!(r.capture(0), Vec::<f32>::new());
-        r.run_ai();
-        assert_eq!(r.capture(1), vec![1000.0]);
-        r.run_ai();
-        assert_eq!(r.capture(2), vec![1001.0]);
-        assert_eq!(r.stats.ai_misses.load(Relaxed), 0);
-        assert_eq!(r.stats.ai_wait_blocks.load(Relaxed), 1);
-    }
-
-    #[test]
-    fn stalled_ai_releases_raw_at_deadline_then_falls_back() {
-        let mut r = rig();
-        let mut released = Vec::new();
-        for seq in 0..6 {
-            released.extend(r.capture(seq));
+        /// Drop everything queued (a stalled or very slow model).
+        pub(crate) fn lose_all(&mut self) {
+            while self.inbox.pop().is_ok() {}
         }
-        // Blocks 0..=2 hit the 3-block deadline at captures 3..=5 and go out raw.
-        assert_eq!(released, vec![0.0, 1.0, 2.0]);
-        assert_eq!(r.stats.ai_misses.load(Relaxed), 3);
-        assert!(r.link.shared.fallback.load(Relaxed));
-        assert_eq!(r.stats.fallbacks.load(Relaxed), 1);
-    }
-
-    #[test]
-    fn late_results_are_dropped_and_processing_resumes() {
-        let mut r = rig();
-        for seq in 0..4 {
-            r.capture(seq); // block 0 released raw at capture 3
-        }
-        r.run_ai(); // results for 0..=3 arrive; 0 is stale
-        assert_eq!(r.capture(4), vec![1001.0, 1002.0, 1003.0]);
-        r.run_ai();
-        assert_eq!(r.capture(5), vec![1004.0]);
-        assert_eq!(r.stats.ai_misses.load(Relaxed), 1);
     }
 }
