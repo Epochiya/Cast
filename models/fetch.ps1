@@ -9,8 +9,17 @@ $files = @{
 foreach ($name in $files.Keys) {
     $dest = Join-Path $PSScriptRoot $name
     if ((Test-Path $dest) -and (Get-Item $dest).Length -eq $files[$name]) { Write-Host "have $name"; continue }
-    Write-Host "fetching $name"
-    Invoke-WebRequest -Uri "$base/$name" -OutFile $dest -UseBasicParsing
+    for ($try = 1; ; $try++) {
+        Write-Host "fetching $name (try $try)"
+        try {
+            Invoke-WebRequest -Uri "$base/$name" -OutFile $dest -UseBasicParsing
+            break
+        } catch {
+            if ($try -ge 5) { throw }
+            Write-Host "  failed: $($_.Exception.Message); retrying in $(5 * $try) s"
+            Start-Sleep -Seconds (5 * $try)
+        }
+    }
     $size = (Get-Item $dest).Length
     if ($size -ne $files[$name]) { throw "$name is $size bytes, expected $($files[$name])" }
 }

@@ -15,14 +15,22 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Cache models
-        uses: actions/cache@v4
+      - name: Restore models
+        id: models
+        uses: actions/cache/restore@v4
         with:
           path: models/*.tar.gz
-          key: models-${{ hashFiles('models/fetch.ps1') }}
+          key: models-dfn3-7b14b89
       - name: Fetch models
+        if: steps.models.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./models/fetch.ps1
+      - name: Save models
+        if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models/*.tar.gz
+          key: models-dfn3-7b14b89
       - name: Test
         env:
           CAST_MODELS: ${{ github.workspace }}/models
