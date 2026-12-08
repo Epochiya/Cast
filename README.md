@@ -1,6 +1,6 @@
 # Cast
 
-A lightweight, local mic enhancer for Windows (Linux later).
+A lightweight, local mic enhancer for Windows.
 
 ```
 real mic -> Cast engine (AI + DSP) -> virtual mic "Cast Mic" -> Discord / OBS / games

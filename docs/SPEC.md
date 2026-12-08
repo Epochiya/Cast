@@ -1,6 +1,6 @@
 # Cast — full build spec v2
 
-Cast is a lightweight, open-source mic enhancer for Windows (Linux second).
+Cast is a lightweight, open-source mic enhancer for Windows. (Linux was dropped on 2026-12-08: not needed.)
 Real mic -> Cast engine (AI + DSP) -> virtual mic "Cast Mic" that Discord/OBS/games use.
 Goal: sound like a podcast mic from any mic, with one scan and zero knob-twiddling.
 
@@ -8,14 +8,13 @@ Goal: sound like a podcast mic from any mic, with one scan and zero knob-twiddli
 - Language: Rust for everything audio. Rust is required: real-time audio cannot tolerate GC pauses.
 - UI: Tauri 2 + Svelte 5 (TypeScript). Single process. Closing the window destroys the webview
   (frees RAM); the engine keeps running in the tray.
-- Audio I/O: cpal (WASAPI on Windows), pipewire-rs on Linux.
+- Audio I/O: cpal (WASAPI).
 - AI inference: `tract` for DeepFilterNet (official Rust runtime); `ort` (ONNX Runtime) for other models,
   CPU by default, optional DirectML GPU.
 - Loudness: `ebur128`. Lock-free plumbing: `rtrb` ring buffers, atomics / triple buffer for params.
 - Virtual mic:
   - Windows: bundle the open-source Virtual Audio Driver (github.com/VirtualDrivers/Virtual-Audio-Driver) for v1.
     Investigate signing early; it may need test-signing. Fallback: VB-CABLE.
-  - Linux: native PipeWire virtual source "Cast Mic".
 
 ## 2. Engine architecture (the part that makes it fast)
 - Fixed internal format: 48 kHz, mono, f32, 10 ms blocks (480 samples), matching the AI models.
@@ -125,4 +124,4 @@ Speed rules:
 6. Bandwidth extension + other-voice mode.
 7. Tray, hotkeys, mini mode, per-mic profiles, per-app presets.
 8. Studio tab (recorder + Studio Polish).
-9. Polish, installer (bundles driver), updater, Linux build.
+9. Polish, installer (bundles driver), updater.
