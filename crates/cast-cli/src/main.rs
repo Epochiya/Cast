@@ -214,7 +214,7 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
         slowest_block_us = slowest_block_us.max(last.process_us_max);
         slowest_ai_us = slowest_ai_us.max(last.ai_us_max);
 
-        if let (Some(file), true) = (&preset_file, tick % 5 == 0) {
+        if let (Some(file), true) = (&preset_file, tick.is_multiple_of(5)) {
             let stamp = modified(file);
             if stamp != preset_stamp {
                 preset_stamp = stamp;
