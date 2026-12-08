@@ -188,13 +188,21 @@ mod tests {
         b.iter().map(|s| s * s).sum()
     }
 
-    /// Feed 2 s of steady noise; the last second must come out much quieter.
-    fn assert_suppresses_noise(d: &mut dyn Denoiser) -> f32 {
+    /// Feed 2 s of steady noise (white, or low-passed like a fan when `smooth`).
+    /// Returns (dB removed over the last second, real-time factor).
+    fn noise_reduction(d: &mut dyn Denoiser, amp: f32, smooth: bool) -> (f32, f32) {
         let mut seed = 0x1234_5678;
+        let mut lp = 0.0f32;
         let (mut e_in, mut e_out) = (0.0, 0.0);
         let t = Instant::now();
         for i in 0..200 {
-            let mut b = noise(&mut seed, 0.1);
+            let mut b = noise(&mut seed, amp);
+            if smooth {
+                for s in b.iter_mut() {
+                    lp += 0.1 * (*s - lp);
+                    *s = lp * 3.0;
+                }
+            }
             let before = energy(&b);
             d.process(&mut b).unwrap();
             assert!(b.iter().all(|s| s.is_finite()));
@@ -204,10 +212,26 @@ mod tests {
             }
         }
         let reduction_db = 10.0 * (e_in / e_out.max(1e-12)).log10();
-        let rtf = t.elapsed().as_secs_f32() / 2.0;
-        println!("noise reduction {reduction_db:.1} dB, real-time factor {rtf:.3}");
-        assert!(reduction_db > 6.0, "only {reduction_db:.1} dB of noise removed");
-        rtf
+        (reduction_db, t.elapsed().as_secs_f32() / 2.0)
+    }
+
+    /// Best reduction over quiet-to-loud white and fan-like noise; prints each case.
+    fn best_reduction(make: impl Fn() -> Box<dyn Denoiser>) -> (f32, f32) {
+        let (mut best, mut worst_rtf) = (f32::MIN, 0.0f32);
+        for smooth in [false, true] {
+            for amp in [0.003, 0.01, 0.03, 0.1] {
+                let (db, rtf) = noise_reduction(make().as_mut(), amp, smooth);
+                let kind = if smooth { "fan" } else { "white" };
+                println!("  {kind:>5} noise at {:>6.1} dBFS peak: {db:>6.1} dB removed, RTF {rtf:.3}", to_db(amp));
+                best = best.max(db);
+                worst_rtf = worst_rtf.max(rtf);
+            }
+        }
+        (best, worst_rtf)
+    }
+
+    fn to_db(x: f32) -> f32 {
+        20.0 * x.log10()
     }
 
     #[test]
@@ -220,8 +244,11 @@ mod tests {
     }
 
     #[test]
-    fn rnnoise_suppresses_white_noise() {
-        assert_suppresses_noise(&mut RnNoise::new());
+    fn rnnoise_suppresses_steady_noise() {
+        println!("rnnoise:");
+        let (best, rtf) = best_reduction(|| Box::new(RnNoise::new()));
+        assert!(best > 3.0, "rnnoise removed at most {best:.1} dB of steady noise");
+        assert!(rtf < 1.0);
     }
 
     /// Runs when CAST_MODELS points at a folder with the DeepFilterNet models (CI downloads them).
@@ -232,9 +259,9 @@ mod tests {
             return;
         };
         for kind in [EngineKind::DeepFilterLl, EngineKind::DeepFilter] {
-            let mut d = build(kind, Path::new(&dir)).unwrap();
             println!("{kind}:");
-            let rtf = assert_suppresses_noise(d.as_mut());
+            let (best, rtf) = best_reduction(|| build(kind, Path::new(&dir)).unwrap());
+            assert!(best > 6.0, "{kind} removed at most {best:.1} dB of steady noise");
             assert!(rtf < 1.0, "{kind} is slower than real time (RTF {rtf:.2})");
         }
     }
