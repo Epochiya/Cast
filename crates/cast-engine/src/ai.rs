@@ -5,7 +5,7 @@
 //! is due, and the raw block if not, and asks for the RNNoise fallback when the AI keeps missing.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -32,12 +32,28 @@ pub(crate) struct Block {
 pub(crate) struct AiShared {
     pub shutdown: AtomicBool,
     pub fallback: AtomicBool,
+    /// Most the AI may turn noise down (f32 dB as bits), set from the chain's `denoise` knob.
+    pub max_reduction_db: AtomicU32,
+}
+
+impl AiShared {
+    fn with_reduction(db: f32) -> Self {
+        let s = Self::default();
+        s.max_reduction_db.store(db.to_bits(), Relaxed);
+        s
+    }
 }
 
 /// Owner side of the AI thread; stops and joins it on drop.
 pub(crate) struct AiThread {
     handle: Option<JoinHandle<()>>,
     shared: Arc<AiShared>,
+}
+
+impl AiThread {
+    pub(crate) fn set_max_reduction(&self, db: f32) {
+        self.shared.max_reduction_db.store(db.to_bits(), Relaxed);
+    }
 }
 
 impl Drop for AiThread {
@@ -77,11 +93,12 @@ pub(crate) struct AiReceiver {
 pub(crate) fn start(
     kind: EngineKind,
     models: PathBuf,
+    max_reduction_db: f32,
     stats: Arc<Stats>,
 ) -> Result<(AiThread, AiSender, AiReceiver)> {
     let (to_ai, ai_rx) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
     let (ai_tx, from_ai) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
-    let shared = Arc::new(AiShared::default());
+    let shared = Arc::new(AiShared::with_reduction(max_reduction_db));
     let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<(), String>>();
 
     let thread_shared = shared.clone();
@@ -119,7 +136,17 @@ fn ai_loop(
     shared: &AiShared,
     stats: &Stats,
 ) {
+    let mut applied_reduction = u32::MAX;
     while !shared.shutdown.load(Relaxed) {
+        let reduction = shared.max_reduction_db.load(Relaxed);
+        if reduction != applied_reduction {
+            let db = f32::from_bits(reduction);
+            primary.set_max_reduction(db);
+            if let Some(fb) = fallback.as_mut() {
+                fb.set_max_reduction(db);
+            }
+            applied_reduction = reduction;
+        }
         while rx.slots() > MAX_BACKLOG {
             let _ = rx.pop();
             stats.ai_skipped.fetch_add(1, Relaxed);

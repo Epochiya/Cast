@@ -1,13 +1,15 @@
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use cast_engine::dsp::chain::CHAIN_LATENCY_MS;
 use cast_engine::{
-    find_virtual_output, list_devices, to_dbfs, Engine, EngineConfig, EngineKind, Passthrough, StatsSnapshot,
+    find_virtual_output, list_devices, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, Intensity,
+    StatsSnapshot, PRESET_NAMES,
 };
 use clap::{Parser, Subcommand};
 
@@ -22,6 +24,11 @@ struct Cli {
 enum Command {
     /// List audio inputs and outputs.
     List,
+    /// List the built-in presets, or print one as JSON to start your own:
+    /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
+    Presets {
+        name: Option<String>,
+    },
     /// Run the engine: mic -> Cast -> virtual cable, with live meters. Press Enter to stop.
     Run {
         /// Part of the mic's name (default: Windows default mic).
@@ -34,6 +41,12 @@ enum Command {
         /// dfn3 (default: best quality, ~40 ms).
         #[arg(short, long, default_value = "dfn3")]
         engine: EngineKind,
+        /// Built-in preset name or a JSON file. A file is reloaded whenever you save it.
+        #[arg(short, long, default_value = "podcast")]
+        preset: String,
+        /// Override the preset's intensity: subtle, balanced or broadcast.
+        #[arg(long)]
+        intensity: Option<Intensity>,
         /// Folder with the DeepFilterNet models (default: "models" next to cast.exe).
         #[arg(short, long)]
         models: Option<PathBuf>,
@@ -51,6 +64,8 @@ struct RunArgs {
     input: Option<String>,
     output: Option<String>,
     engine: EngineKind,
+    preset: String,
+    intensity: Option<Intensity>,
     models: Option<PathBuf>,
     buffer_ms: u32,
     seconds: Option<u64>,
@@ -59,8 +74,9 @@ struct RunArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
-        Command::Run { input, output, engine, models, buffer_ms, seconds } => {
-            run(RunArgs { input, output, engine, models, buffer_ms, seconds })
+        Command::Presets { name } => presets(name),
+        Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
+            run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
         }
     };
     match result {
@@ -90,6 +106,38 @@ fn list() -> cast_engine::Result<()> {
     Ok(())
 }
 
+fn presets(name: Option<String>) -> cast_engine::Result<()> {
+    match name {
+        None => {
+            println!("Built-in presets: {}", PRESET_NAMES.join(", "));
+            println!("Print one as JSON with `cast presets <name>`.");
+        }
+        Some(n) => {
+            let p = ChainParams::preset(&n).ok_or_else(|| format!("no preset \"{n}\" ({})", PRESET_NAMES.join(", ")))?;
+            println!("{}", p.to_json());
+        }
+    }
+    Ok(())
+}
+
+/// A built-in preset by name, or a JSON file.
+fn load_preset(spec: &str) -> cast_engine::Result<(ChainParams, Option<PathBuf>)> {
+    if let Some(p) = ChainParams::preset(spec) {
+        return Ok((p, None));
+    }
+    let path = PathBuf::from(spec);
+    if !path.is_file() {
+        return Err(format!("\"{spec}\" is not a preset ({}) or a file", PRESET_NAMES.join(", ")).into());
+    }
+    let text = std::fs::read_to_string(&path)?;
+    let params = ChainParams::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((params, Some(path)))
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 /// `models` next to the running exe.
 fn default_models_dir() -> PathBuf {
     std::env::current_exe()
@@ -106,6 +154,10 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
              (use headphones, not speakers, or you'll get feedback)",
         )?),
     };
+    let (mut params, preset_file) = load_preset(&args.preset)?;
+    if let Some(i) = args.intensity {
+        params.intensity = i;
+    }
     let config = EngineConfig {
         input: args.input,
         output,
@@ -114,10 +166,13 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
         models: args.models.unwrap_or_else(default_models_dir),
     };
 
-    let engine = Engine::start(&config, Passthrough)?;
-    println!("Cast running, engine {}", config.engine);
+    let engine = Engine::start(&config, &params)?;
+    println!("Cast running: engine {}, preset {}, intensity {}", config.engine, args.preset, params.intensity);
     println!("  mic:    {}  [{}]", engine.input_name, engine.input_format);
     println!("  output: {}  [{}]", engine.output_name, engine.output_format);
+    if let Some(f) = &preset_file {
+        println!("  editing {} applies it live", f.display());
+    }
     match args.seconds {
         Some(s) => println!("Running for {s} s.\n"),
         None => println!("Press Enter to stop.\n"),
@@ -136,21 +191,46 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
 
     let started = Instant::now();
     let deadline = args.seconds.map(Duration::from_secs);
+    let mut preset_stamp = preset_file.as_deref().and_then(modified);
     let mut worst_latency = 0.0f32;
     let mut slowest_block_us = 0.0f32;
     let mut slowest_ai_us = 0.0f32;
     let mut lat = LatencyAverage::default();
+    let mut chain = ChainTotals::default();
     let mut last = engine.stats.snapshot();
+    let mut tick = 0u32;
     while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
+        tick += 1;
         last = engine.stats.snapshot();
-        // Skip the first half second while the queue fills.
+        // Skip the first half second while the queue fills, and AGC/loudness's first 3 s.
         if started.elapsed() > Duration::from_millis(500) {
             lat.add(&last);
             worst_latency = worst_latency.max(last.total_latency_ms());
         }
+        if started.elapsed() > Duration::from_secs(3) {
+            chain.add(&last);
+        }
         slowest_block_us = slowest_block_us.max(last.process_us_max);
         slowest_ai_us = slowest_ai_us.max(last.ai_us_max);
+
+        if let (Some(file), true) = (&preset_file, tick % 5 == 0) {
+            let stamp = modified(file);
+            if stamp != preset_stamp {
+                preset_stamp = stamp;
+                match load_preset(&file.to_string_lossy()) {
+                    Ok((mut p, _)) => {
+                        if let Some(i) = args.intensity {
+                            p.intensity = i;
+                        }
+                        engine.set_params(&p);
+                        println!("\rreloaded {}{:60}", file.display(), "");
+                    }
+                    Err(e) => println!("\rkept previous settings: {e}"),
+                }
+            }
+        }
+
         print!("\r{}", meter_line(&last));
         let _ = io::stdout().flush();
     }
@@ -173,14 +253,26 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
             last.ai_misses, last.ai_skipped, last.ai_errors
         );
     }
+    if let Some(c) = chain.average() {
+        println!(
+            "  output loudness:   {:.1} LUFS short-term average (quietest {:.1}, loudest {:.1})",
+            c.lufs, c.lufs_min, c.lufs_max
+        );
+        println!(
+            "  chain, avg most reduction per 100 ms: expander {:.1}, plosive {:.1}, de-esser {:.1}, \
+             compressor {:.1}, limiter {:.1} dB; AGC {:+.1} dB",
+            c.expander, c.plosive, c.deesser, c.compressor, c.limiter, c.agc
+        );
+        println!("  breaths softened:  {} blocks", last.breaths);
+    }
     if let Some(avg) = lat.average() {
         println!(
             "  latency:           {:.1} ms average, {worst_latency:.1} ms worst",
-            avg.input + avg.queue + avg.model + avg.output
+            avg.input + avg.queue + avg.model + CHAIN_LATENCY_MS + avg.output
         );
         println!(
-            "    = mic device {:.1} + queue {:.1} + model {:.1} + output device {:.1} ms (averages)",
-            avg.input, avg.queue, avg.model, avg.output
+            "    = mic device {:.1} + queue {:.1} + model {:.1} + chain {:.1} + output device {:.1} ms (averages)",
+            avg.input, avg.queue, avg.model, CHAIN_LATENCY_MS, avg.output
         );
     }
     println!("  slowest block:     {slowest_block_us:.1} us on the audio thread");
@@ -218,14 +310,79 @@ impl LatencyAverage {
     }
 }
 
+/// Running sums of the chain meters, for the end-of-run summary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChainTotals {
+    lufs: f32,
+    lufs_min: f32,
+    lufs_max: f32,
+    expander: f32,
+    plosive: f32,
+    deesser: f32,
+    compressor: f32,
+    limiter: f32,
+    agc: f32,
+    n: u32,
+}
+
+impl Default for ChainTotals {
+    fn default() -> Self {
+        Self {
+            lufs: 0.0,
+            lufs_min: f32::MAX,
+            lufs_max: f32::MIN,
+            expander: 0.0,
+            plosive: 0.0,
+            deesser: 0.0,
+            compressor: 0.0,
+            limiter: 0.0,
+            agc: 0.0,
+            n: 0,
+        }
+    }
+}
+
+impl ChainTotals {
+    fn add(&mut self, s: &StatsSnapshot) {
+        self.lufs += s.lufs;
+        self.lufs_min = self.lufs_min.min(s.lufs);
+        self.lufs_max = self.lufs_max.max(s.lufs);
+        self.expander += s.expander_gr;
+        self.plosive += s.plosive_gr;
+        self.deesser += s.deesser_gr;
+        self.compressor += s.compressor_gr;
+        self.limiter += s.limiter_gr;
+        self.agc += s.agc_gain_db;
+        self.n += 1;
+    }
+
+    fn average(&self) -> Option<ChainTotals> {
+        let n = self.n as f32;
+        (self.n > 0).then(|| ChainTotals {
+            lufs: self.lufs / n,
+            expander: self.expander / n,
+            plosive: self.plosive / n,
+            deesser: self.deesser / n,
+            compressor: self.compressor / n,
+            limiter: self.limiter / n,
+            agc: self.agc / n,
+            ..*self
+        })
+    }
+}
+
 fn meter_line(s: &StatsSnapshot) -> String {
     let engine = if s.fallbacks > 0 { format!("{}!", s.engine) } else { s.engine.to_string() };
     format!(
-        "IN {} {:>6.1} | OUT {} {:>6.1} dBFS | {engine} {:>5.0}us | lat {:>5.1} ms | late {} drops {}/{}   ",
+        "IN {} {:>6.1} | OUT {} {:>6.1} dBFS {:>6.1} LUFS | comp {:>4.1} lim {:>4.1} agc {:>+5.1} | {engine} {:>4.0}us | lat {:>5.1} ms | late {} drops {}/{}   ",
         bar(s.in_peak),
         to_dbfs(s.in_peak),
         bar(s.out_peak),
         to_dbfs(s.out_peak),
+        s.lufs.max(-70.0),
+        s.compressor_gr,
+        s.limiter_gr,
+        s.agc_gain_db,
         s.ai_us_max,
         s.total_latency_ms(),
         s.ai_misses,
@@ -234,9 +391,9 @@ fn meter_line(s: &StatsSnapshot) -> String {
     )
 }
 
-/// 20-cell bar from -60 dBFS to 0.
+/// 12-cell bar from -60 dBFS to 0.
 fn bar(peak: f32) -> String {
-    const CELLS: usize = 20;
+    const CELLS: usize = 12;
     let db = to_dbfs(peak).clamp(-60.0, 0.0);
     let lit = (((db + 60.0) / 60.0) * CELLS as f32).round() as usize;
     format!("{}{}", "#".repeat(lit), "-".repeat(CELLS - lit))
@@ -248,20 +405,42 @@ mod tests {
 
     #[test]
     fn bar_scales() {
-        assert_eq!(bar(0.0), "-".repeat(20));
-        assert_eq!(bar(1.0), "#".repeat(20));
-        assert_eq!(bar(10f32.powf(-30.0 / 20.0)).matches('#').count(), 10);
+        assert_eq!(bar(0.0), "-".repeat(12));
+        assert_eq!(bar(1.0), "#".repeat(12));
+        assert_eq!(bar(10f32.powf(-30.0 / 20.0)).matches('#').count(), 6);
     }
 
     #[test]
-    fn engine_flag_parses() {
-        let cli = Cli::try_parse_from(["cast", "run", "--engine", "rnnoise", "--seconds", "5"]).unwrap();
-        let Command::Run { engine, seconds, .. } = cli.command else { panic!() };
+    fn run_flags_parse() {
+        let cli = Cli::try_parse_from(["cast", "run", "--engine", "rnnoise", "--seconds", "5", "--intensity", "subtle"])
+            .unwrap();
+        let Command::Run { engine, seconds, intensity, preset, .. } = cli.command else { panic!() };
         assert_eq!(engine, EngineKind::RnNoise);
         assert_eq!(seconds, Some(5));
+        assert_eq!(intensity, Some(Intensity::Subtle));
+        assert_eq!(preset, "podcast");
         let cli = Cli::try_parse_from(["cast", "run"]).unwrap();
         let Command::Run { engine, .. } = cli.command else { panic!() };
         assert_eq!(engine, EngineKind::DeepFilter, "default engine");
         assert!(Cli::try_parse_from(["cast", "run", "--engine", "bogus"]).is_err());
+        assert!(Cli::try_parse_from(["cast", "run", "--intensity", "loud"]).is_err());
+    }
+
+    #[test]
+    fn presets_load_by_name_or_file() {
+        assert_eq!(load_preset("gaming").unwrap().0, ChainParams::preset("gaming").unwrap());
+        assert!(load_preset("no-such-preset-or-file").is_err());
+
+        let dir = std::env::temp_dir().join(format!("cast-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mine.json");
+        std::fs::write(&file, r#"{ "intensity": "subtle", "input_gain_db": 4 }"#).unwrap();
+        let (p, path) = load_preset(&file.to_string_lossy()).unwrap();
+        assert_eq!(p.intensity, Intensity::Subtle);
+        assert_eq!(p.input_gain_db, 4.0);
+        assert_eq!(path.as_deref(), Some(file.as_path()));
+        std::fs::write(&file, "{ broken").unwrap();
+        assert!(load_preset(&file.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

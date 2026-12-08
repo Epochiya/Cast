@@ -83,6 +83,8 @@ impl FromStr for EngineKind {
 
 pub trait Denoiser {
     fn process(&mut self, block: &mut [f32; BLOCK_SIZE]) -> Result<()>;
+    /// Most the model may turn noise down, in dB (100 = no limit).
+    fn set_max_reduction(&mut self, _db: f32) {}
 }
 
 /// Build a denoiser. Runs on the AI thread (the DeepFilterNet model is not `Send`).
@@ -108,11 +110,13 @@ impl Denoiser for Bypass {
 pub struct RnNoise {
     state: Box<DenoiseState<'static>>,
     input: [f32; BLOCK_SIZE],
+    /// Share of the original kept, which caps how far noise is turned down.
+    floor: f32,
 }
 
 impl RnNoise {
     pub fn new() -> Self {
-        Self { state: DenoiseState::new(), input: [0.0; BLOCK_SIZE] }
+        Self { state: DenoiseState::new(), input: [0.0; BLOCK_SIZE], floor: 0.0 }
     }
 }
 
@@ -129,8 +133,16 @@ impl Denoiser for RnNoise {
             *i = s * 32768.0;
         }
         self.state.process_frame(block, &self.input);
-        block.iter_mut().for_each(|s| *s *= 1.0 / 32768.0);
+        let floor = self.floor;
+        for (s, dry) in block.iter_mut().zip(self.input.iter()) {
+            // Mix some of the original back in: pure noise ends up exactly `floor` down.
+            *s = (*s + floor * (dry - *s)) * (1.0 / 32768.0);
+        }
         Ok(())
+    }
+
+    fn set_max_reduction(&mut self, db: f32) {
+        self.floor = if db >= 100.0 { 0.0 } else { 10f32.powf(-db.max(0.0) / 20.0) };
     }
 }
 
@@ -164,6 +176,10 @@ impl Denoiser for DeepFilter {
         self.model.process(self.noisy.view(), self.enhanced.view_mut())?;
         block.iter_mut().zip(self.enhanced.iter()).for_each(|(d, s)| *d = *s);
         Ok(())
+    }
+
+    fn set_max_reduction(&mut self, db: f32) {
+        self.model.set_atten_lim(db.clamp(0.0, 100.0));
     }
 }
 

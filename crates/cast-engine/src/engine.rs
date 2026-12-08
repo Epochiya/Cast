@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -9,7 +9,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::ai::{self, AiReceiver, AiSender, AiThread, Block, FALLBACK_AFTER};
 use crate::devices::{find_device, pick_config};
-use crate::{EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
+use crate::dsp::chain::{self, ChainControl, PreChain};
+use crate::{ChainParams, EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
 /// Raw blocks queued between mic and output: 640 ms of slack.
 const RAW_QUEUE_BLOCKS: usize = 64;
@@ -46,7 +47,8 @@ pub struct Engine {
     // Field order is drop order: stop the audio callbacks first, then join the AI thread.
     _input: Stream,
     _output: Stream,
-    _ai: Option<AiThread>,
+    ai: Option<AiThread>,
+    chain: Mutex<ChainControl>,
     pub stats: Arc<Stats>,
     pub input_name: String,
     pub output_name: String,
@@ -55,7 +57,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(config: &EngineConfig, processor: impl Processor) -> Result<Engine> {
+    /// Apply new chain settings while running. Picked up at the next 10 ms block.
+    pub fn set_params(&self, params: &ChainParams) {
+        if let Ok(mut c) = self.chain.lock() {
+            c.publish(params);
+        }
+        if let Some(ai) = &self.ai {
+            ai.set_max_reduction(params.effective().denoise.max_reduction_db);
+        }
+    }
+
+    pub fn start(config: &EngineConfig, params: &ChainParams) -> Result<Engine> {
         let host = cpal::default_host();
         let input = find_device(&host, config.input.as_deref(), true)?;
         let output = find_device(&host, config.output.as_deref(), false)?;
@@ -79,12 +91,14 @@ impl Engine {
             stats.set_engine(EngineKind::Off);
             (None, None, None)
         } else {
-            let (t, s, r) = ai::start(config.engine, config.models.clone(), stats.clone())?;
+            let reduction = params.effective().denoise.max_reduction_db;
+            let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, stats.clone())?;
             (Some(t), Some(s), Some(r))
         };
 
-        let sink = InputSink::new(raw_tx, ai_tx, stats.clone());
-        let source = OutputSource::new(raw_rx, ai_rx, processor, stats.clone(), target);
+        let (pre, post, control) = chain::build(params, stats.clone());
+        let sink = InputSink::new(raw_tx, ai_tx, Some(pre), stats.clone());
+        let source = OutputSource::new(raw_rx, ai_rx, post, stats.clone(), target);
 
         let input_stream = match in_sc.sample_format() {
             SampleFormat::F32 => build_input::<f32>(&input, &in_cfg, sink)?,
@@ -106,7 +120,8 @@ impl Engine {
         Ok(Engine {
             _input: input_stream,
             _output: output_stream,
-            _ai: ai_thread,
+            ai: ai_thread,
+            chain: Mutex::new(control),
             stats,
             input_name,
             output_name,
@@ -158,20 +173,21 @@ where
     Ok(stream)
 }
 
-/// Mic side: downmix to mono, cut into numbered 10 ms blocks, send each to the output queue and
-/// the AI. Nothing else: no waiting on either.
+/// Mic side: downmix to mono, cut into numbered 10 ms blocks, run the pre-AI chain (gain,
+/// high-pass, hum), send each block to the output queue and the AI. No waiting on either.
 struct InputSink {
     block: [f32; BLOCK_SIZE],
     fill: usize,
     seq: u64,
+    pre: Option<PreChain>,
     raw_tx: Producer<Block>,
     ai_tx: Option<AiSender>,
     stats: Arc<Stats>,
 }
 
 impl InputSink {
-    fn new(raw_tx: Producer<Block>, ai_tx: Option<AiSender>, stats: Arc<Stats>) -> Self {
-        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, raw_tx, ai_tx, stats }
+    fn new(raw_tx: Producer<Block>, ai_tx: Option<AiSender>, pre: Option<PreChain>, stats: Arc<Stats>) -> Self {
+        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, pre, raw_tx, ai_tx, stats }
     }
 
     fn write_interleaved<T>(&mut self, data: &[T], channels: usize)
@@ -195,6 +211,9 @@ impl InputSink {
     }
 
     fn send_block(&mut self) {
+        if let Some(pre) = &mut self.pre {
+            pre.process(&mut self.block);
+        }
         let block = Block { seq: self.seq, data: self.block };
         self.seq += 1;
         if let Some(ai) = &mut self.ai_tx {
@@ -350,14 +369,14 @@ mod tests {
     fn pipe<P: Processor>(target: usize, processor: P) -> (InputSink, OutputSource<P>, Arc<Stats>) {
         let stats = Arc::new(Stats::default());
         let (tx, rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
-        (InputSink::new(tx, None, stats.clone()), OutputSource::new(rx, None, processor, stats.clone(), target), stats)
+        (InputSink::new(tx, None, None, stats.clone()), OutputSource::new(rx, None, processor, stats.clone(), target), stats)
     }
 
     fn ai_pipe(target: usize) -> (InputSink, OutputSource<Passthrough>, FakeAi, Arc<Stats>) {
         let stats = Arc::new(Stats::default());
         let (tx, rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
         let (sender, receiver, ai) = fake(true);
-        let sink = InputSink::new(tx, Some(sender), stats.clone());
+        let sink = InputSink::new(tx, Some(sender), None, stats.clone());
         let source = OutputSource::new(rx, Some(receiver), Passthrough, stats.clone(), target);
         (sink, source, ai, stats)
     }

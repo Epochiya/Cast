@@ -3,15 +3,25 @@ use std::time::Duration;
 
 use crate::EngineKind;
 
-/// An f32 stored in an `AtomicU32`. Only used for non-negative values, whose bit patterns sort
-/// the same way as the numbers, so `fetch_max` on the bits is a max on the values.
+/// An f32 stored in an `AtomicU32`. `fetch_max`/`take` are for non-negative values only: their
+/// bit patterns sort the same way as the numbers, so a max on the bits is a max on the values.
 #[derive(Default)]
 pub struct AtomicF32(AtomicU32);
 
 impl AtomicF32 {
     pub fn fetch_max(&self, v: f32) {
-        debug_assert!(v >= 0.0);
-        self.0.fetch_max(v.to_bits(), Relaxed);
+        // Skips 0, -0.0 (whose sign bit would sort above every positive value) and NaN.
+        if v > 0.0 {
+            self.0.fetch_max(v.to_bits(), Relaxed);
+        }
+    }
+
+    pub fn store(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
     }
 
     /// Read and reset to 0 (peak-hold since the last read).
@@ -56,6 +66,18 @@ pub struct Stats {
     pub ai_ns_max: AtomicU64,
     pub ai_ns_total: AtomicU64,
     pub ai_blocks: AtomicU64,
+
+    // Chain meters: most reduction since the last read (dB, >= 0), current AGC gain, loudness.
+    pub expander_gr: AtomicF32,
+    pub plosive_gr: AtomicF32,
+    pub deesser_gr: AtomicF32,
+    pub compressor_gr: AtomicF32,
+    pub limiter_gr: AtomicF32,
+    pub agc_gain_db: AtomicF32,
+    /// Short-term (3 s) loudness of the output, LUFS.
+    pub lufs: AtomicF32,
+    /// Blocks treated as breaths.
+    pub breaths: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,13 +101,25 @@ pub struct StatsSnapshot {
     pub ai_us_max: f32,
     /// Average model call over the whole run.
     pub ai_us_avg: f32,
+    pub expander_gr: f32,
+    pub plosive_gr: f32,
+    pub deesser_gr: f32,
+    pub compressor_gr: f32,
+    pub limiter_gr: f32,
+    pub agc_gain_db: f32,
+    pub lufs: f32,
+    pub breaths: u64,
 }
 
 impl StatsSnapshot {
     /// Mic-to-virtual-mic delay: input device + queue (the AI works inside this window)
-    /// + the model's own delay + output device.
+    /// + the model's own delay + the chain's limiter lookahead + output device.
     pub fn total_latency_ms(&self) -> f32 {
-        self.input_latency_ms + self.buffered_ms + self.engine.algorithmic_latency_ms() + self.output_latency_ms
+        self.input_latency_ms
+            + self.buffered_ms
+            + self.engine.algorithmic_latency_ms()
+            + crate::dsp::chain::CHAIN_LATENCY_MS
+            + self.output_latency_ms
     }
 
     /// Model time per 10 ms block as a fraction of real time (1.0 = just keeping up).
@@ -121,6 +155,14 @@ impl Stats {
             } else {
                 self.ai_ns_total.load(Relaxed) as f32 / ai_blocks as f32 / 1000.0
             },
+            expander_gr: self.expander_gr.take(),
+            plosive_gr: self.plosive_gr.take(),
+            deesser_gr: self.deesser_gr.take(),
+            compressor_gr: self.compressor_gr.take(),
+            limiter_gr: self.limiter_gr.take(),
+            agc_gain_db: self.agc_gain_db.load(),
+            lufs: self.lufs.load(),
+            breaths: self.breaths.load(Relaxed),
         }
     }
 
@@ -178,6 +220,7 @@ mod tests {
         assert!((snap.ai_us_max - 3000.0).abs() < 1.0);
         assert!((snap.ai_real_time_factor() - 0.2).abs() < 1e-4);
         assert_eq!(snap.engine, EngineKind::DeepFilterLl);
-        assert!((snap.total_latency_ms() - 30.0).abs() < 1e-3);
+        let chain = crate::dsp::chain::CHAIN_LATENCY_MS;
+        assert!((snap.total_latency_ms() - 30.0 - chain).abs() < 1e-3);
     }
 }

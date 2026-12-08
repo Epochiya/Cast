@@ -31,14 +31,22 @@ jobs:
         with:
           path: models/*.tar.gz
           key: models-dfn3-7b14b89
+      # No local Rust toolchain: when Cargo.toml changes, CI resolves the lockfile, uploads it
+      # (artifact cargo-lock) and fails at the end until it is committed.
+      - name: Resolve lockfile
+        run: cargo metadata --format-version 1 > $null
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cargo-lock
+          path: Cargo.lock
       - name: Test
         env:
           CAST_MODELS: ${{ github.workspace }}/models
-        run: cargo test --workspace --locked --release -- --nocapture
+        run: cargo test --workspace --release -- --nocapture
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets
       - name: Build release
-        run: cargo build --release -p cast-cli --locked
+        run: cargo build --release -p cast-cli
       - name: Stage
         shell: pwsh
         run: |
@@ -50,3 +58,5 @@ jobs:
           name: cast-windows-x64
           path: dist/
           if-no-files-found: error
+      - name: Lockfile is committed
+        run: git diff --exit-code --stat Cargo.lock

@@ -1,18 +1,20 @@
 //! Cast audio engine.
 //!
-//! Real mic -> 10 ms blocks at 48 kHz mono -> AI denoiser (own thread, with a watchdog)
-//! -> [`Processor`] -> lock-free ring -> output device (the virtual "Cast Mic" cable).
-//! The audio callbacks never allocate, lock, log or wait for the AI.
+//! Real mic -> 10 ms blocks at 48 kHz mono -> pre-chain (gain, high-pass, hum) -> AI denoiser
+//! (own thread, with a watchdog) -> post-chain (expander ... true-peak limiter) -> output device
+//! (the virtual "Cast Mic" cable). The audio callbacks never allocate, lock, log or wait for the AI.
 
 mod ai;
 mod denoise;
 mod devices;
+pub mod dsp;
 mod engine;
 mod processor;
 mod stats;
 
 pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};
 pub use devices::{find_virtual_output, list_devices, DeviceInfo};
+pub use dsp::params::{ChainParams, Intensity, PRESET_NAMES};
 pub use engine::{Engine, EngineConfig};
 pub use processor::{Passthrough, Processor};
 pub use stats::{to_dbfs, Stats, StatsSnapshot};
