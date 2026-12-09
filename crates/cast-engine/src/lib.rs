@@ -1,7 +1,7 @@
 //! Cast audio engine.
 //!
 //! Real mic -> 10 ms blocks at 48 kHz mono -> input gain -> AI denoiser
-//! (own thread, with a watchdog) -> post-chain (high-pass, hum ... true-peak limiter) -> output device
+//! (own thread, with a watchdog; then optional other-voices suppression) -> post-chain (high-pass, hum ... true-peak limiter) -> output device
 //! (the virtual "Cast Mic" cable). The audio callbacks never allocate, lock, log or wait for the AI.
 
 mod ai;
@@ -14,8 +14,10 @@ mod engine;
 pub mod metrics;
 pub mod offline;
 mod processor;
+mod resample;
 pub mod scan;
 mod stats;
+mod voices;
 
 pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};
 pub use devices::{find_virtual_output, list_devices, DeviceInfo};

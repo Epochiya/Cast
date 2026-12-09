@@ -64,6 +64,7 @@ impl Engine {
         }
         if let Some(ai) = &self.ai {
             ai.set_max_reduction(params.effective().denoise.max_reduction_db);
+            ai.set_voices(params.voices.enabled);
         }
     }
 
@@ -92,7 +93,8 @@ impl Engine {
             (None, None, None)
         } else {
             let reduction = params.effective().denoise.max_reduction_db;
-            let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, stats.clone())?;
+            let voices = params.voices.enabled;
+            let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, voices, stats.clone())?;
             (Some(t), Some(s), Some(r))
         };
 
