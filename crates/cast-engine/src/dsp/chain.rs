@@ -1,8 +1,15 @@
 //! The chain in two halves around the AI:
-//!   PreChain  (mic thread, before the AI):    1 input gain, 2 high-pass + hum notches
-//!   PostChain (output thread, after the AI):  7 expander, 8 plosives, 9 EQ, 10 de-esser,
-//!             11 compressor + warmth/presence, 12 breaths, 13 AGC, 14 true-peak limiter
+//!   PreChain  (mic thread, before the AI):    1 input gain
+//!   PostChain (output thread, after the AI):  2 high-pass + hum notches, 7 expander, 8 plosives,
+//!             9 EQ, 10 de-esser, 11 compressor + warmth/presence, 12 breaths, 13 AGC,
+//!             14 true-peak limiter
 //! Stage 3 (AI) runs on its own thread; 4–6 come in later steps.
+//!
+//! Why the high-pass is after the AI (the spec first put it before): `cast bench` on a real
+//! Fantech clip, DNSMOS at equal loudness, DFN3: an 80 Hz high-pass on its own cost 0.03 OVRL,
+//! but placed in front of DeepFilterNet it cost 0.19 (cutoffs down to 40 Hz still cost 0.07).
+//! The model was trained on unfiltered audio and does worse without the low bands.
+//! Input gain stays in front: more level into DFN scored better (+0.11 OVRL for +12 dB).
 //!
 //! New settings arrive through a lock-free queue of plain `Copy` values and are picked up at
 //! the next block, so knob changes never allocate or lock on the audio threads.
@@ -62,19 +69,15 @@ fn latest(rx: &mut Consumer<ChainParams>) -> Option<ChainParams> {
 pub struct PreChain {
     rx: Consumer<ChainParams>,
     gain: InputGain,
-    highpass: Highpass,
-    hum: HumNotches,
 }
 
 impl PreChain {
     fn new(rx: Consumer<ChainParams>) -> Self {
-        Self { rx, gain: InputGain::new(), highpass: Highpass::new(), hum: HumNotches::new() }
+        Self { rx, gain: InputGain::new() }
     }
 
     fn configure(&mut self, p: &ChainParams) {
         self.gain.configure(p);
-        self.highpass.configure(&p.highpass);
-        self.hum.configure(&p.hum);
     }
 }
 
@@ -84,14 +87,14 @@ impl Processor for PreChain {
             self.configure(&p);
         }
         self.gain.process(block);
-        self.highpass.process(block);
-        self.hum.process(block);
     }
 }
 
 pub struct PostChain {
     rx: Consumer<ChainParams>,
     stats: Arc<Stats>,
+    highpass: Highpass,
+    hum: HumNotches,
     expander: Expander,
     plosive: Plosive,
     eq: EqBank<5>,
@@ -109,6 +112,8 @@ impl PostChain {
         Self {
             rx,
             stats,
+            highpass: Highpass::new(),
+            hum: HumNotches::new(),
             expander: Expander::new(),
             plosive: Plosive::new(),
             eq: EqBank::new(),
@@ -123,6 +128,8 @@ impl PostChain {
     }
 
     fn configure(&mut self, p: &ChainParams) {
+        self.highpass.configure(&p.highpass);
+        self.hum.configure(&p.hum);
         self.expander.configure(&p.expander);
         self.plosive.configure(&p.plosive);
         configure_eq(&mut self.eq, &p.eq);
@@ -140,6 +147,8 @@ impl Processor for PostChain {
         if let Some(p) = latest(&mut self.rx) {
             self.configure(&p);
         }
+        self.highpass.process(block);
+        self.hum.process(block);
         let s = &self.stats;
         s.expander_gr.fetch_max(self.expander.process(block));
         s.plosive_gr.fetch_max(self.plosive.process(block));

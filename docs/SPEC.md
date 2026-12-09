@@ -63,7 +63,8 @@ Results screen:
 
 ## 5. Processing chain (each stage auto-set by the scan)
 1. Input gain staging (target speech peaks ~ -12 dBFS)
-2. High-pass 60–100 Hz (from rumble) + hum notches (only if hum found)
+2. High-pass 60–100 Hz (from rumble) + hum notches (only if hum found). Runs *after* the AI:
+   measured with `cast bench`, filtering before DeepFilterNet cost 0.19 DNSMOS OVRL (2026-12-09).
 3. AI denoise (chosen engine), strength from noise floor
 4. Optional: other-voice suppression
 5. Optional: bandwidth extension

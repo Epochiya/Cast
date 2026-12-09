@@ -1,7 +1,7 @@
 //! Cast audio engine.
 //!
-//! Real mic -> 10 ms blocks at 48 kHz mono -> pre-chain (gain, high-pass, hum) -> AI denoiser
-//! (own thread, with a watchdog) -> post-chain (expander ... true-peak limiter) -> output device
+//! Real mic -> 10 ms blocks at 48 kHz mono -> input gain -> AI denoiser
+//! (own thread, with a watchdog) -> post-chain (high-pass, hum ... true-peak limiter) -> output device
 //! (the virtual "Cast Mic" cable). The audio callbacks never allocate, lock, log or wait for the AI.
 
 mod ai;

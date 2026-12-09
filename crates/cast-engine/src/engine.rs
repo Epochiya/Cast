@@ -173,8 +173,8 @@ where
     Ok(stream)
 }
 
-/// Mic side: downmix to mono, cut into numbered 10 ms blocks, run the pre-AI chain (gain,
-/// high-pass, hum), send each block to the output queue and the AI. No waiting on either.
+/// Mic side: downmix to mono, cut into numbered 10 ms blocks, run the pre-AI chain (input
+/// gain), send each block to the output queue and the AI. No waiting on either.
 struct InputSink {
     block: [f32; BLOCK_SIZE],
     fill: usize,
