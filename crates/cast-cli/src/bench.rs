@@ -229,7 +229,7 @@ mod tests {
         let voice: Vec<f32> = (0..48_000 * 2)
             .map(|i| {
                 let t = i as f32 / 48_000.0;
-                let on = if (t * 2.0) as u32 % 2 == 0 { 1.0 } else { 0.0 };
+                let on = if ((t * 2.0) as u32).is_multiple_of(2) { 1.0 } else { 0.0 };
                 on * 0.2 * (1..5).map(|h| (2.0 * std::f32::consts::PI * 150.0 * h as f32 * t).sin() / h as f32).sum::<f32>()
             })
             .collect();
