@@ -5,6 +5,7 @@
 //! (the virtual "Cast Mic" cable). The audio callbacks never allocate, lock, log or wait for the AI.
 
 mod ai;
+pub mod capture;
 mod denoise;
 mod devices;
 pub mod dnsmos;

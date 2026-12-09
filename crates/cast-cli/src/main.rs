@@ -61,6 +61,15 @@ enum Command {
         #[arg(short, long)]
         seconds: Option<u64>,
     },
+    /// Developer tool: record the raw mic to a 48 kHz WAV for `render`/`bench` (not part of the app).
+    Capture {
+        output: PathBuf,
+        /// Part of the mic's name (default: Windows default mic).
+        #[arg(short, long)]
+        input: Option<String>,
+        #[arg(short, long, default_value_t = 30.0)]
+        seconds: f32,
+    },
     /// Process a WAV file offline through the same pipeline as `run` (48 or 16 kHz in, 48 kHz out).
     Render {
         input: PathBuf,
@@ -121,6 +130,7 @@ fn main() -> ExitCode {
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
             run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
         }
+        Command::Capture { output, input, seconds } => capture(&output, input.as_deref(), seconds),
         Command::Render { input, output, engine, preset, intensity, models } => {
             load_preset(&preset).and_then(|(mut params, _)| {
                 if let Some(i) = intensity {
@@ -161,6 +171,19 @@ fn list() -> cast_engine::Result<()> {
         Some(name) => println!("Cast will send to: {name}"),
         None => println!("No virtual cable found. Install VB-CABLE, or pass --output to pick an output."),
     }
+    Ok(())
+}
+
+fn capture(output: &Path, input: Option<&str>, seconds: f32) -> cast_engine::Result<()> {
+    println!("Recording {seconds:.0} s of raw mic audio. Talk as you normally would.");
+    let (audio, name) = cast_engine::capture::capture(input, seconds, |done| {
+        let left = (seconds - done).max(0.0);
+        print!("\r  {:>4.1} s recorded, {:>4.1} s left   ", done, left);
+        let _ = io::stdout().flush();
+    })?;
+    wav::write_48k(output, &audio)?;
+    let peak = audio.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    println!("\nSaved {} ({name}, peak {:.1} dBFS)", output.display(), to_dbfs(peak));
     Ok(())
 }
 
