@@ -94,7 +94,15 @@ fn grade(g: Grade) -> &'static str {
 }
 
 fn print_report(r: &ScanReport, saved: &Path) {
-    let g = &r.grades;
+    let Some(g) = &r.grades else {
+        println!("No result: not enough speech.");
+        println!("  background measured at {:.0} dBFS", r.noise_floor_dbfs);
+        for t in &r.tips {
+            println!("  {t}");
+        }
+        println!("\nYour preset was left unchanged ({}).", saved.display());
+        return;
+    };
     println!("Overall: {}", grade(g.overall));
     println!(
         "  Noise {}   Room {}   Tone {}   Level {}   Mic {}\n",
