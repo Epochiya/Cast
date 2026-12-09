@@ -94,7 +94,16 @@ pub(crate) struct VoiceFilter<M: Model16k = Hush> {
     high_delay: DelayLine,
     /// High-band gain at the end of the last block.
     gain: f32,
+    /// Slow energy sums of the model's input and output, and the make-up gain they give.
+    energy_in: f32,
+    energy_out: f32,
+    makeup: f32,
 }
+
+/// Per-block memory of the make-up gain's energy sums (~2 s).
+const LEVEL_KEEP: f32 = 0.995;
+/// Most make-up gain: +12 dB.
+const MAX_MAKEUP: f32 = 4.0;
 
 /// Load Hush from the models folder.
 pub(crate) fn load(models: &Path) -> Result<VoiceFilter<Hush>> {
@@ -118,6 +127,9 @@ impl<M: Model16k> VoiceFilter<M> {
             dry48_delay: DelayLine::new(ROUND_TRIP_48K),
             high_delay: DelayLine::new(d16 * RATIO),
             gain: 1.0,
+            energy_in: 0.0,
+            energy_out: 0.0,
+            makeup: 1.0,
         }
     }
 
@@ -146,25 +158,36 @@ impl<M: Model16k> VoiceFilter<M> {
             self.y16 = self.dry16;
         }
 
-        // How far the model turned this block down; the high band follows. Down at once,
-        // back up over a couple of blocks, and held through silence.
+        // Hush also changes the level of the voice it keeps (its own reference outputs are
+        // 4-14 dB below their inputs). Undo its long-term gain, energy-weighted so the loudest
+        // voice (yours) sets it, so only what it turns down *more* than that (other voices,
+        // noise) ends up quieter.
         let e_in: f32 = self.dry16.iter().map(|s| s * s).sum();
         let e_out: f32 = self.y16.iter().map(|s| s * s).sum();
+        self.energy_in = LEVEL_KEEP * self.energy_in + e_in;
+        self.energy_out = LEVEL_KEEP * self.energy_out + e_out;
+        let makeup_start = self.makeup;
+        if self.energy_in > 1e-9 && self.energy_out > 1e-12 {
+            self.makeup = (self.energy_in / self.energy_out).sqrt().clamp(1.0, MAX_MAKEUP);
+        }
+
+        // How far the model turned this block down, after make-up; the high band follows.
+        // Down at once, back up over a couple of blocks, and held through silence.
         let start = self.gain;
         if e_in > 1e-9 {
-            let target = (e_out / e_in).sqrt().min(1.0);
+            let target = ((e_out / e_in).sqrt() * self.makeup).min(1.0);
             self.gain = if target < start { target } else { start + 0.5 * (target - start) };
         }
-        let end = self.gain;
 
         self.up_wet.process(&self.y16, &mut self.wet);
         self.up_dry.process(&self.x16, &mut self.lo);
-        let step = (end - start) / BLOCK_SIZE as f32;
+        let step = (self.gain - start) / BLOCK_SIZE as f32;
+        let makeup_step = (self.makeup - makeup_start) / BLOCK_SIZE as f32;
         for (n, s) in block.iter_mut().enumerate() {
             let high = self.dry48_delay.push(*s) - self.lo[n];
             let high = self.high_delay.push(high);
-            let g = start + step * (n + 1) as f32;
-            *s = self.wet[n] + g * high;
+            let i = (n + 1) as f32;
+            *s = (makeup_start + makeup_step * i) * self.wet[n] + (start + step * i) * high;
         }
         result
     }
@@ -175,24 +198,29 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    /// Stand-in model: passes audio through after `delay` samples, times `gain`.
+    /// Stand-in model: passes audio through after `delay` samples, times `gain`; blocks
+    /// quieter than `quiet.0` RMS (a "background voice") get `quiet.1` on top.
     struct Fake {
         line: DelayLine,
         delay: usize,
         gain: f32,
+        quiet: (f32, f32),
     }
 
     impl Fake {
         fn new(delay: usize, gain: f32) -> Self {
-            Self { line: DelayLine::new(delay), delay, gain }
+            Self { line: DelayLine::new(delay), delay, gain, quiet: (0.0, 1.0) }
         }
     }
 
     impl Model16k for Fake {
         fn process(&mut self, x: &[f32; BLOCK_16K], y: &mut [f32; BLOCK_16K]) -> Result<()> {
             for (o, i) in y.iter_mut().zip(x) {
-                *o = self.line.push(*i) * self.gain;
+                *o = self.line.push(*i);
             }
+            let rms = (y.iter().map(|s| s * s).sum::<f32>() / BLOCK_16K as f32).sqrt();
+            let g = if rms < self.quiet.0 { self.gain * self.quiet.1 } else { self.gain };
+            y.iter_mut().for_each(|s| *s *= g);
             Ok(())
         }
         fn delay(&self) -> usize {
@@ -251,13 +279,44 @@ mod tests {
     }
 
     #[test]
-    fn half_gain_model_halves_everything() {
+    fn a_steady_level_change_is_made_up() {
+        // Hush-like: everything 6 dB down. The voice must come out at its own level.
         let mut f = VoiceFilter::new(Fake::new(160, 0.5));
         let x = signal(48_000);
         let y = run(&mut f, &x);
         let d = f.delay_samples();
-        let err = y[d + 4800..].iter().zip(&x[4800..]).map(|(a, b)| (a - 0.5 * b).abs()).fold(0.0, f32::max);
+        let err = y[d + 4800..].iter().zip(&x[4800..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(err < 1e-3, "max error {err}");
+    }
+
+    #[test]
+    fn what_the_model_turns_down_more_stays_down_full_band() {
+        // Half-second turns: a loud voice, then a quiet "background" one that the model cuts
+        // by a further 20 dB on top of its general 6 dB.
+        let mut f = VoiceFilter::new(Fake { quiet: (0.03, 0.1), ..Fake::new(160, 0.5) });
+        let x: Vec<f32> = signal(48_000 * 4)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| if (i / 24_000) % 2 == 0 { s } else { 0.1 * s })
+            .collect();
+        let y = run(&mut f, &x);
+        let d = f.delay_samples();
+        let e = |v: &[f32]| v.iter().map(|s| s * s).sum::<f32>();
+        for seg in 4..8 {
+            // Skip 50 ms each side of the switch.
+            let (a, b) = (seg * 24_000 + 2400, (seg + 1) * 24_000 - 2400);
+            let db = 10.0 * (e(&y[a + d..b + d]) / e(&x[a..b])).log10();
+            if seg % 2 == 0 {
+                assert!(db.abs() < 1.0, "loud voice changed by {db:.1} dB");
+            } else {
+                assert!(db < -15.0, "background voice only {db:.1} dB down");
+            }
+        }
+        // The high band (above 8.5 kHz) follows: check the 11 and 16 kHz tones are cut too.
+        let hp = |v: &[f32]| -> Vec<f32> { v.windows(2).map(|w| w[1] - w[0]).collect() };
+        let (a, b) = (5 * 24_000 + 2400, 6 * 24_000 - 2400);
+        let db = 10.0 * (e(&hp(&y[a + d..b + d])) / e(&hp(&x[a..b]))).log10();
+        assert!(db < -15.0, "background high band only {db:.1} dB down");
     }
 
     /// Runs when CAST_MODELS points at the models folder (CI downloads them).
