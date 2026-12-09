@@ -1,0 +1,24 @@
+// Thin wrappers over the Rust commands in crates/cast-app/src/host.rs.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+export const listDevices = () => invoke('list_devices');
+export const presets = () => invoke('presets');
+export const start = (opts) =>
+  invoke('start', {
+    input: opts.input ?? null,
+    output: opts.output ?? null,
+    engine: opts.engine,
+    params: opts.params,
+  });
+export const stop = () => invoke('stop');
+export const setParams = (params) => invoke('set_params', { params });
+export const saveMyMic = (params) => invoke('save_my_mic', { params });
+export const scanInfo = () => invoke('scan_info');
+export const scan = (input, base) => invoke('scan', { input: input ?? null, base });
+
+/** Subscribe to an event; returns a function that unsubscribes. */
+export function on(event, handler) {
+  const pending = listen(event, (e) => handler(e.payload));
+  return () => pending.then((unlisten) => unlisten());
+}

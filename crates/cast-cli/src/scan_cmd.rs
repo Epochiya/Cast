@@ -107,7 +107,7 @@ fn print_report(r: &ScanReport, saved: &Path) {
     println!(
         "  Noise {}   Room {}   Tone {}   Level {}   Mic {}\n",
         grade(g.noise),
-        grade(g.room),
+        g.room.map_or("-", grade),
         g.tone.map_or("-", grade),
         grade(g.level),
         grade(g.mic)
