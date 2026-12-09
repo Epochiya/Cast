@@ -54,7 +54,9 @@ impl FromStr for Intensity {
     }
 }
 
-/// Stage 2a: rumble filter (24 dB/octave).
+/// Stage 2a: rumble filter (24 dB/octave, after the AI). Off by default: DeepFilterNet already
+/// removes rumble, and on a real clip the filter cost ~0.11 DNSMOS OVRL (bench, 2026-12-09).
+/// Mic Scan turns it on when it finds rumble. The presets keep their cutoffs for when it is on.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Highpass {
@@ -202,7 +204,7 @@ pub struct ChainParams {
 // Defaults = the "podcast" preset.
 impl Default for Highpass {
     fn default() -> Self {
-        Self { enabled: true, hz: 80.0 }
+        Self { enabled: false, hz: 80.0 }
     }
 }
 impl Default for Hum {
