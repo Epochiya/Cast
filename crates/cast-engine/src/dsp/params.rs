@@ -84,7 +84,8 @@ pub struct Denoise {
 
 /// Stage 4: other-voices suppression (Hush, on the AI thread after the denoiser). Opt-in: it
 /// adds 13 ms, and its model only hears up to 8 kHz (the band above follows its gain). Its
-/// strength follows `denoise.max_reduction_db`. Needs an AI engine (not `off`).
+/// strength follows `denoise.max_reduction_db`. Also works with the engine `off` (Hush is a
+/// denoiser too), but live it must be on at start then; otherwise it can be switched any time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Voices {

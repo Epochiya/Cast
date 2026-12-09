@@ -88,7 +88,7 @@ impl Engine {
         let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000)
             .clamp(BLOCK_SIZE / 2, RAW_QUEUE_BLOCKS * BLOCK_SIZE / 4);
 
-        let (ai_thread, ai_tx, ai_rx) = if config.engine == EngineKind::Off {
+        let (ai_thread, ai_tx, ai_rx) = if config.engine == EngineKind::Off && !params.voices.enabled {
             stats.set_engine(EngineKind::Off);
             (None, None, None)
         } else {

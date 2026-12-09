@@ -35,8 +35,8 @@ impl Renderer {
             d.set_max_reduction(reduction);
             Some(d)
         };
-        // As live: the voice stage runs on the AI thread, so only with an AI engine.
-        let voices = if params.voices.enabled && engine != EngineKind::Off {
+        // Runs even with the engine off (Hush is a denoiser too), as live.
+        let voices = if params.voices.enabled {
             let mut v = voices::load(models)?;
             v.set_max_reduction(reduction);
             Some(v)
@@ -67,17 +67,17 @@ impl Renderer {
             let t = Instant::now();
             self.pre.process(&mut block);
             let mut chain = t.elapsed();
+            let t = Instant::now();
             if let Some(d) = &mut self.denoiser {
                 let raw = block;
-                let t = Instant::now();
                 if d.process(&mut block).is_err() {
                     block = raw;
                 }
-                if let Some(v) = &mut self.voices {
-                    let _ = v.process(&mut block);
-                }
-                self.ai_time += t.elapsed();
             }
+            if let Some(v) = &mut self.voices {
+                let _ = v.process(&mut block);
+            }
+            self.ai_time += t.elapsed();
             let t = Instant::now();
             self.post.process(&mut block);
             chain += t.elapsed();
@@ -145,9 +145,7 @@ mod tests {
     fn voices_need_their_model_and_add_their_delay() {
         let mut params = ChainParams::preset("off").unwrap();
         params.voices.enabled = true;
-        // Off engine: no AI thread live, so no voice stage offline either (and no model needed).
-        let r = Renderer::new(EngineKind::Off, Path::new("."), &params).unwrap();
-        assert_eq!(r.nominal_latency_ms(), CHAIN_LATENCY_MS);
+        assert!(Renderer::new(EngineKind::Off, Path::new("no-such-folder"), &params).is_err());
         assert!(Renderer::new(EngineKind::RnNoise, Path::new("no-such-folder"), &params).is_err());
 
         let Some(dir) = std::env::var_os("CAST_MODELS") else {
@@ -160,5 +158,8 @@ mod tests {
         let out = r.process(&input);
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(r.ai_real_time_factor() < 1.0);
+        // Engine off: the voice stage alone.
+        let r = Renderer::new(EngineKind::Off, Path::new(&dir), &params).unwrap();
+        assert!((r.nominal_latency_ms() - (13.0 + CHAIN_LATENCY_MS)).abs() < 1e-3);
     }
 }

@@ -131,7 +131,7 @@ pub(crate) fn start(
             Err(_) => None,
         };
         let fallback: Option<Box<dyn Denoiser>> =
-            if kind == EngineKind::RnNoise { None } else { Some(Box::new(RnNoise::new())) };
+            if can_fallback(kind) { Some(Box::new(RnNoise::new())) } else { None };
         stats.set_engine(kind);
         let _ = ready_tx.send(Ok(()));
         ai_loop(primary, fallback, voice_filter, ai_rx, ai_tx, &thread_shared, &stats);
@@ -144,8 +144,14 @@ pub(crate) fn start(
     }
 
     let sender = AiSender { tx: to_ai, thread: handle.thread().clone() };
-    let receiver = AiReceiver { rx: from_ai, shared: shared.clone(), can_fallback: kind != EngineKind::RnNoise };
+    let receiver = AiReceiver { rx: from_ai, shared: shared.clone(), can_fallback: can_fallback(kind) };
     Ok((AiThread { handle: Some(handle), shared }, sender, receiver))
+}
+
+/// RNNoise is the fallback for the heavier engines. With the engine off the thread only runs
+/// the voice stage, and there is nothing to fall back to.
+fn can_fallback(kind: EngineKind) -> bool {
+    !matches!(kind, EngineKind::RnNoise | EngineKind::Off)
 }
 
 fn ai_loop(
