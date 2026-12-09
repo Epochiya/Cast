@@ -41,7 +41,7 @@ after 3 late blocks in a row Cast switches to RNNoise.
 
 ## Try it
 
-1. Install [VB-CABLE](https://vb-audio.com/Cable/) and reboot; see [docs/VBCABLE.md](docs/VBCABLE.md). (Cast's own virtual mic driver comes later.)
+1. Install [VB-CABLE](https://vb-audio.com/Cable/) and reboot; see [docs/VBCABLE.md](docs/VBCABLE.md). (Cast's own virtual mic driver comes later: [docs/DRIVER.md](docs/DRIVER.md).)
 2. Download `cast.exe` from the latest successful [build run](../../actions/workflows/build.yml) (artifact `cast-windows-x64`) and unzip it into `dist\`.
 3. Check the setup: `cast doctor` checks VB-CABLE, 48 kHz on both cable ends, your mic, the model files and CPU headroom,
    and prints a one-line fix for anything wrong (exit code 1 if something fails).

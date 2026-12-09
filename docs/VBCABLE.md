@@ -1,6 +1,6 @@
 # VB-CABLE as Cast's virtual mic (v1)
 
-Until Cast has its own signed "Cast Mic" driver (researched in `docs/DRIVER.md`, PR #1), Cast writes into
+Until Cast has its own signed "Cast Mic" driver (see [DRIVER.md](DRIVER.md)), Cast writes into
 [VB-CABLE](https://vb-cable.com), a free virtual audio cable by VB-Audio:
 
 ```
