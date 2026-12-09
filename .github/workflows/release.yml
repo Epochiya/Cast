@@ -1,0 +1,156 @@
+name: release
+
+# Builds the Windows package and attaches it to a DRAFT GitHub Release. Nothing is ever published
+# automatically: check the draft, then publish it by hand (docs/RELEASING.md).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Version: from the tag (v0.1.0 -> 0.1.0), or 0.0.0-dev+<short sha> for a manual run.
+      # A tag must match the versions in Cargo.toml and tauri.conf.json.
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+            $tag = $env:GITHUB_REF_NAME
+            $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $tauri = (Get-Content crates/cast-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($cargo -ne $version -or $tauri -ne $version) {
+              Write-Error "Tag $tag says $version, but Cargo.toml has $cargo and tauri.conf.json has $tauri. Bump them first (docs/RELEASING.md)."
+              exit 1
+            }
+            $prerelease = $version.Contains('-')
+          } else {
+            $version = "0.0.0-dev+$sha"
+            $tag = "v0.0.0-dev-$sha"
+            $prerelease = $true
+          }
+          # '+' is not safe in release asset names; the version inside stays exact.
+          $file = "Cast-$($version -replace '\+', '-')-windows-x64.zip"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "file=$file" >> $env:GITHUB_OUTPUT
+          "prerelease=$($prerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "version $version, tag $tag, file $file, prerelease $prerelease"
+
+      # --- Same build as build.yml (keep these steps in step with it) ---
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build UI and icons
+        working-directory: ui
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+          if ($LASTEXITCODE) { exit 1 }
+          npx tauri icon ../crates/cast-app/icons/source.png -o ../crates/cast-app/icons
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Restore models
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12
+      - name: Fetch models
+        if: steps.models.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./models/fetch.ps1
+      - name: Save models
+        if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12
+      # --locked: a release builds exactly the committed Cargo.lock.
+      - name: Build release
+        run: cargo build --release --locked -p cast-cli -p cast-app
+
+      # --- Package ---
+      # Windows file names ignore case, so the app (Cast.exe) and the CLI cannot both be
+      # called cast.exe in one folder: the CLI ships as cast-cli.exe.
+      - name: Assemble zip
+        shell: pwsh
+        run: |
+          $dir = 'out/pkg'
+          New-Item -ItemType Directory "$dir/models", "$dir/docs" | Out-Null
+          Copy-Item target/release/cast-app.exe "$dir/Cast.exe"
+          Copy-Item target/release/cast.exe "$dir/cast-cli.exe"
+          Copy-Item README.md $dir
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md "$dir/models/"
+          if (Test-Path docs/VBCABLE.md) {
+            Copy-Item docs/VBCABLE.md "$dir/docs/"
+          } else {
+            Write-Host "::warning::docs/VBCABLE.md is not on this commit; the zip ships without it"
+          }
+          ./.github/release/notices.ps1 -OutFile "$dir/THIRD-PARTY-NOTICES.txt"
+          $zip = "out/${{ steps.version.outputs.file }}"
+          Compress-Archive -Path "$dir/*" -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ steps.version.outputs.file }}" | Set-Content -Encoding ascii out/SHA256SUMS.txt
+          Get-Content out/SHA256SUMS.txt
+          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-package
+          path: |
+            out/*.zip
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      # Draft only. If a draft for this tag exists (a re-run), its files are replaced; a published
+      # release is never touched.
+      - name: Draft GitHub Release
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $version = '${{ steps.version.outputs.version }}'
+          $zip = "out/${{ steps.version.outputs.file }}"
+          $existing = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
+          if ($existing) {
+            if (-not $existing.isDraft) { Write-Error "Release $tag is already published; not touching it."; exit 1 }
+            gh release upload $tag $zip out/SHA256SUMS.txt --clobber
+            if ($LASTEXITCODE) { exit 1 }
+            exit 0
+          }
+          @"
+          Cast $version for Windows 10/11 x64. Built from ${{ github.sha }}.
+
+          **Before you run it:** install VB-CABLE (https://vb-cable.com, donationware by VB-Audio) and restart. ``docs/VBCABLE.md`` in the zip explains it.
+
+          1. Unzip anywhere, keeping ``models\`` next to the exes.
+          2. Run ``cast-cli.exe doctor`` in a terminal to check the setup, then start ``Cast.exe``.
+          3. In Discord/OBS, pick **CABLE Output** as the microphone.
+
+          SHA-256 checksums are in ``SHA256SUMS.txt``.
+          "@ | Set-Content -Encoding utf8 out/notes.md
+          $flags = @('--draft', '--title', "Cast $version", '--notes-file', 'out/notes.md', '--target', $env:GITHUB_SHA)
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
+          gh release create $tag $zip out/SHA256SUMS.txt @flags
+          if ($LASTEXITCODE) { exit 1 }
