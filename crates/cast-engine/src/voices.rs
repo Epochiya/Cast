@@ -217,8 +217,8 @@ mod tests {
 
     fn run<M: Model16k>(f: &mut VoiceFilter<M>, x: &[f32]) -> Vec<f32> {
         let mut out = Vec::new();
-        for c in x.chunks_exact(BLOCK_SIZE) {
-            let mut b: [f32; BLOCK_SIZE] = c.try_into().unwrap();
+        for c in x.as_chunks::<BLOCK_SIZE>().0 {
+            let mut b = *c;
             f.process(&mut b).unwrap();
             out.extend_from_slice(&b);
         }

@@ -23,7 +23,7 @@ const KAISER_BETA: f64 = 7.0;
 /// 16 kHz samples of history the upsampler needs.
 const UP_HISTORY: usize = (TAPS - 1) / RATIO;
 
-const _: () = assert!(BLOCK_SIZE % RATIO == 0 && (TAPS - 1) % (2 * RATIO) == 0);
+const _: () = assert!(BLOCK_SIZE.is_multiple_of(RATIO) && (TAPS - 1).is_multiple_of(2 * RATIO));
 
 /// Modified Bessel function of the first kind, order 0 (for the Kaiser window).
 fn bessel_i0(x: f64) -> f64 {
@@ -153,8 +153,8 @@ mod tests {
         let mut d = Downsampler::new();
         let mut out = Vec::new();
         let mut y = [0.0; BLOCK_16K];
-        for c in x.chunks_exact(BLOCK_SIZE) {
-            d.process(c.try_into().unwrap(), &mut y);
+        for c in x.as_chunks::<BLOCK_SIZE>().0 {
+            d.process(c, &mut y);
             out.extend_from_slice(&y);
         }
         out
@@ -164,8 +164,8 @@ mod tests {
         let mut u = Upsampler::new();
         let mut out = Vec::new();
         let mut y = [0.0; BLOCK_SIZE];
-        for c in x.chunks_exact(BLOCK_16K) {
-            u.process(c.try_into().unwrap(), &mut y);
+        for c in x.as_chunks::<BLOCK_16K>().0 {
+            u.process(c, &mut y);
             out.extend_from_slice(&y);
         }
         out
