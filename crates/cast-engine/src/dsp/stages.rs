@@ -415,14 +415,28 @@ pub(crate) struct Agc {
     /// Speech loudness estimate (LUFS), only updated while talking.
     speech_lufs: Option<f32>,
     gain_db: f32,
+    /// Blocks of speech heard so far (saturates); the first ones use the fast-start settings.
+    speech_blocks: u32,
 }
 
-/// Fastest the AGC moves: 6 dB per second.
+/// Fastest the AGC moves once settled: 6 dB per second.
 const AGC_SLEW_DB_PER_BLOCK: f32 = 6.0 * BLOCK_SIZE as f32 / FS;
+/// Fast start: for the first 1.5 s of speech, move up to 30 dB/s and measure over 0.5 s, so
+/// the level is right within about a second instead of ~15.
+const AGC_FAST_START_BLOCKS: u32 = 150;
+const AGC_FAST_SLEW_DB_PER_BLOCK: f32 = 30.0 * BLOCK_SIZE as f32 / FS;
+const AGC_SETTLED_WINDOW_S: f32 = 3.0;
+const AGC_FAST_WINDOW_S: f32 = 0.5;
 
 impl Agc {
     pub fn new() -> Self {
-        Self { p: params::Agc::default(), k: Biquad::k_weighting(), speech_lufs: None, gain_db: 0.0 }
+        Self {
+            p: params::Agc::default(),
+            k: Biquad::k_weighting(),
+            speech_lufs: None,
+            gain_db: 0.0,
+            speech_blocks: 0,
+        }
     }
     pub fn configure(&mut self, p: &params::Agc) {
         self.p = *p;
@@ -444,18 +458,25 @@ impl Agc {
         let speaking = lufs > -50.0 && self.speech_lufs.is_none_or(|e| lufs > e - 20.0);
         let before = self.gain_db;
         if speaking {
-            // ~3 s time constant in the energy domain.
+            let fast = self.speech_blocks < AGC_FAST_START_BLOCKS;
+            self.speech_blocks = self.speech_blocks.saturating_add(1);
+            let (window_s, slew) = if fast {
+                (AGC_FAST_WINDOW_S, AGC_FAST_SLEW_DB_PER_BLOCK)
+            } else {
+                (AGC_SETTLED_WINDOW_S, AGC_SLEW_DB_PER_BLOCK)
+            };
+            // Running average in the energy domain over `window_s`.
             let estimate = match self.speech_lufs {
                 None => lufs,
                 Some(e) => {
-                    let a = 1.0 - (-0.01f32 / 3.0).exp();
+                    let a = 1.0 - (-(BLOCK_SIZE as f32 / FS) / window_s).exp();
                     let mix = (1.0 - a) * 10f32.powf(e / 10.0) + a * 10f32.powf(lufs / 10.0);
                     10.0 * mix.log10()
                 }
             };
             self.speech_lufs = Some(estimate);
             let want = (self.p.target_lufs - estimate).clamp(-self.p.max_cut_db, self.p.max_gain_db);
-            self.gain_db += (want - self.gain_db).clamp(-AGC_SLEW_DB_PER_BLOCK, AGC_SLEW_DB_PER_BLOCK);
+            self.gain_db += (want - self.gain_db).clamp(-slew, slew);
         }
         // Ramp across the block so a gain step never clicks.
         let step = (self.gain_db - before) / BLOCK_SIZE as f32;
@@ -768,25 +789,43 @@ mod tests {
         assert!(flagged);
     }
 
-    #[test]
-    fn agc_brings_quiet_speech_up_slowly_and_holds_in_silence() {
+    fn agc() -> Agc {
         let mut agc = Agc::new();
         agc.configure(&params::Agc { enabled: true, target_lufs: -16.0, max_gain_db: 9.0, max_cut_db: 6.0 });
-        // 1 kHz sine, K-weight ~0 dB: peak 0.1 -> about -23 LUFS, 7 dB under target.
+        agc
+    }
+
+    /// Feed `blocks` blocks of a 1 kHz sine at peak `amp`, continuing from `start`; return the gain.
+    fn feed(agc: &mut Agc, amp: f32, start: usize, blocks: usize) -> f32 {
         let mut gain = 0.0;
-        for i in 0..100 {
-            let mut b = sine(1000.0, 0.1, i * BLOCK_SIZE);
+        for i in start..start + blocks {
+            let mut b = sine(1000.0, amp, i * BLOCK_SIZE);
             gain = agc.process(&mut b);
         }
-        assert!(gain > 5.0 && gain <= 6.1, "after 1 s the AGC moved {gain} dB (max 6 dB/s)");
-        for i in 0..300 {
-            let mut b = sine(1000.0, 0.1, (100 + i) * BLOCK_SIZE);
-            gain = agc.process(&mut b);
-        }
-        assert!((gain - 7.0).abs() < 1.0, "settles near +7 dB, got {gain}");
-        let held = gain;
+        gain
+    }
+
+    #[test]
+    fn agc_fast_start_settles_within_a_second() {
+        // 1 kHz sine, K-weight ~0 dB: peak 0.1 -> about -23 LUFS, 7 dB under target.
+        let mut a = agc();
+        let gain = feed(&mut a, 0.1, 0, 100);
+        assert!((gain - 7.0).abs() < 0.7, "after 1 s of speech the AGC is at {gain} dB, want ~+7");
+    }
+
+    #[test]
+    fn agc_is_gentle_once_settled_and_holds_in_silence() {
+        let mut a = agc();
+        let settled = feed(&mut a, 0.1, 0, 400);
+        assert!((settled - 7.0).abs() < 0.5, "settled at {settled}");
+        // Speaking 6 dB louder: the settled AGC (3 s window, 6 dB/s) only drifts part of the way
+        // in 1 s, where the fast start would have made most of the move.
+        let after = feed(&mut a, 0.2, 400, 100);
+        assert!(settled - after > 0.5 && settled - after < 3.0, "moved {} dB in 1 s", settled - after);
+        let held = after;
+        let mut gain = 0.0;
         for _ in 0..100 {
-            gain = agc.process(&mut [0.0; BLOCK_SIZE]);
+            gain = a.process(&mut [0.0; BLOCK_SIZE]);
         }
         assert_eq!(gain, held, "silence does not move the AGC");
     }
