@@ -29,6 +29,9 @@ so far it's still squeaking. Honestly, that's fine by me.";
 
 /// Speech peak level the input gain aims for (stage 1 of the spec).
 const TARGET_PEAK_DBFS: f32 = -12.0;
+/// Below this the mic is sending exact zeros (muted), not a real room.
+const DIGITAL_SILENCE_DBFS: f32 = -120.0;
+
 /// Voice this far above the background or more: clean enough to judge tone and room.
 const CLEAN_SNR_DB: f32 = 20.0;
 
@@ -85,7 +88,8 @@ impl Grade {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Grades {
     pub noise: Grade,
-    pub room: Grade,
+    /// None when there was not enough clean speech to hear the room.
+    pub room: Option<Grade>,
     /// None when the take was too noisy to judge tone.
     pub tone: Option<Grade>,
     pub level: Grade,
@@ -442,11 +446,17 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         r.params = *base;
         r.grades = None;
         r.actions = Vec::new();
-        r.tips = vec![
-            "Cast couldn't hear enough speech to judge your voice. Check that the right mic is selected \
-             and isn't muted, read the text aloud at your normal distance, then scan again."
-                .into(),
-        ];
+        r.tips = vec![if r.noise_floor_dbfs < DIGITAL_SILENCE_DBFS {
+            // A real room never measures this low: the mic is sending exact zeros.
+            "Your mic is sending complete silence, so it is muted somewhere. Check the mute button on \
+             the headset or its cable, that the mic isn't muted or at 0 in Windows Sound settings, and \
+             that Settings > Privacy & security > Microphone lets desktop apps use it. Then scan again."
+                .into()
+        } else {
+            "Cast couldn't hear enough speech to judge your voice. Check that the right mic is selected, \
+             read the text aloud at your normal distance, then scan again."
+                .into()
+        }];
         return;
     }
     let mut p = *base;
@@ -584,13 +594,12 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         s if s >= 12.0 => Grade::D,
         _ => Grade::F,
     };
-    let room = match r.reverb_s {
-        None => Grade::B,
-        Some(t) if t < 0.3 => Grade::A,
-        Some(t) if t < 0.5 => Grade::B,
-        Some(t) if t < 0.8 => Grade::C,
-        Some(_) => Grade::D,
-    };
+    let room = r.reverb_s.map(|t| match t {
+        t if t < 0.3 => Grade::A,
+        t if t < 0.5 => Grade::B,
+        t if t < 0.8 => Grade::C,
+        _ => Grade::D,
+    });
     let tone = r.tone.map(|t| {
         let worst = [t.boom, t.mud, t.boxy, t.harsh, t.air].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         match worst {
@@ -617,7 +626,7 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         _ => Grade::D,
     };
     // Average over the areas that were actually graded.
-    let graded: Vec<Grade> = [Some(noise), Some(room), tone, Some(level), Some(mic)].into_iter().flatten().collect();
+    let graded: Vec<Grade> = [Some(noise), room, tone, Some(level), Some(mic)].into_iter().flatten().collect();
     let overall = Grade::from_points(graded.iter().map(|g| g.points()).sum::<f32>() / graded.len() as f32);
 
     r.grades = Some(Grades { noise, room, tone, level, mic, overall });
@@ -782,6 +791,17 @@ mod tests {
         assert_eq!(r.params, base());
         assert!(r.actions.is_empty());
         assert!(r.tips[0].contains("couldn't hear enough speech"));
+    }
+
+    #[test]
+    fn a_muted_mic_is_called_out_as_muted() {
+        let r = analyze(&vec![0.0; (8.0 * FS) as usize], &vec![0.0; (18.0 * FS) as usize], &base());
+        assert!(!r.speech_found);
+        assert!(r.tips[0].contains("muted"), "{}", r.tips[0]);
+        // Quiet but real noise is not "muted".
+        let mut seed = 11;
+        let r = analyze(&noise(&mut seed, 0.0001, (8.0 * FS) as usize), &noise(&mut seed, 0.0001, (18.0 * FS) as usize), &base());
+        assert!(!r.tips[0].contains("muted"));
     }
 
     #[test]
