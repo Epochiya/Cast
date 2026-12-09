@@ -211,6 +211,7 @@ dependencies = [
  "cast-engine",
  "clap",
  "hound",
+ "serde_json",
 ]
 
 [[package]]

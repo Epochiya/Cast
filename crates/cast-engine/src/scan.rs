@@ -203,11 +203,11 @@ fn db(x: f64) -> f32 {
 }
 
 fn frame_rms_db(x: &[f32]) -> Vec<f32> {
-    x.chunks_exact(FRAME).map(|f| db(f.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / FRAME as f64)).collect()
+    x.as_chunks::<FRAME>().0.iter().map(|f| db(f.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / FRAME as f64)).collect()
 }
 
 fn frame_peak_db(x: &[f32]) -> Vec<f32> {
-    x.chunks_exact(FRAME).map(|f| 20.0 * f.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-10).log10()).collect()
+    x.as_chunks::<FRAME>().0.iter().map(|f| 20.0 * f.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-10).log10()).collect()
 }
 
 fn percentile(v: &[f32], p: f32) -> f32 {
