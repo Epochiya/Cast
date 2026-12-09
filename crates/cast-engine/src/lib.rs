@@ -14,6 +14,7 @@ mod engine;
 pub mod metrics;
 pub mod offline;
 pub mod profiles;
+pub mod preview;
 mod processor;
 pub mod scan;
 mod stats;
