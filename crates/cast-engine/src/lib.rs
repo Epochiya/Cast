@@ -14,6 +14,7 @@ mod engine;
 pub mod metrics;
 pub mod offline;
 mod processor;
+pub mod scan;
 mod stats;
 
 pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};

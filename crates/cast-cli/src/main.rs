@@ -1,4 +1,5 @@
 mod bench;
+mod scan_cmd;
 mod wav;
 
 use std::io::{self, BufRead, Write};
@@ -60,6 +61,27 @@ enum Command {
         /// Stop after this many seconds instead of waiting for Enter.
         #[arg(short, long)]
         seconds: Option<u64>,
+    },
+    /// Mic Scan: ~8 s of quiet, then read a short text; grades your setup and saves a tuned preset.
+    Scan {
+        /// Part of the mic's name (default: Windows default mic).
+        #[arg(short, long)]
+        input: Option<String>,
+        /// Analyze a WAV instead of recording: quiet first, then speech.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// With --file: seconds of quiet at the start.
+        #[arg(long, default_value_t = 8.0)]
+        silence_secs: f32,
+        /// Preset to start from (intensity, AGC target, ...); the scan sets the rest.
+        #[arg(short, long, default_value = "podcast")]
+        preset: String,
+        /// Where to save the tuned preset (default: my-mic.json next to cast.exe).
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Print the full report as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Developer tool: record the raw mic to a 48 kHz WAV for `render`/`bench` (not part of the app).
     Capture {
@@ -137,6 +159,10 @@ fn main() -> ExitCode {
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
             run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
         }
+        Command::Scan { input, file, silence_secs, preset, save, json } => load_preset(&preset).and_then(|(base, _)| {
+            let save = save.unwrap_or_else(|| default_models_dir().with_file_name("my-mic.json"));
+            scan_cmd::run(scan_cmd::ScanArgs { input, file, silence_secs, base, save, json })
+        }),
         Command::Capture { output, input, seconds } => capture(&output, input.as_deref(), seconds),
         Command::Render { input, output, engine, preset, intensity, models } => {
             load_preset(&preset).and_then(|(mut params, _)| {
