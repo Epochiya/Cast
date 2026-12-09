@@ -29,6 +29,13 @@ so far it's still squeaking. Honestly, that's fine by me.";
 
 /// Speech peak level the input gain aims for (stage 1 of the spec).
 const TARGET_PEAK_DBFS: f32 = -12.0;
+/// Voice this far above the background or more: clean enough to judge tone and room.
+const CLEAN_SNR_DB: f32 = 20.0;
+
+fn snr_ok(snr: f32) -> bool {
+    snr >= CLEAN_SNR_DB
+}
+
 /// A 10 ms frame counts as talking when it is this far above the noise floor.
 const SPEECH_ABOVE_FLOOR_DB: f32 = 10.0;
 /// Fewer talking frames than this (2 s) and the scan can't judge the voice.
@@ -79,7 +86,8 @@ impl Grade {
 pub struct Grades {
     pub noise: Grade,
     pub room: Grade,
-    pub tone: Grade,
+    /// None when the take was too noisy to judge tone.
+    pub tone: Option<Grade>,
     pub level: Grade,
     pub mic: Grade,
     pub overall: Grade,
@@ -111,7 +119,8 @@ pub struct ScanReport {
     /// Speech level above the noise floor.
     pub snr_db: f32,
     pub clipping: bool,
-    pub tone: ToneDeviation,
+    /// None when the take was too noisy to judge tone (see `CLEAN_SNR_DB`).
+    pub tone: Option<ToneDeviation>,
     /// Typical sibilance band peak (5.5-10 kHz), before any gain.
     pub sibilance_dbfs: f32,
     pub plosives_per_min: f32,
@@ -318,17 +327,24 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
         .unwrap_or(250.0);
     let band_limited = speech_spec.density_db(8500.0, 12_000.0) < reference_density - 55.0;
 
-    // Tone vs the reference curve (relative to the 1 kHz band).
-    let one_k = third_octave_db(&speech_spec, 1000.0);
-    let dev = |i: usize| third_octave_db(&speech_spec, REFERENCE[i].0) - one_k - REFERENCE[i].1;
-    let tone = ToneDeviation {
-        boom: dev(0),
-        mud: dev(1),
-        boxy: dev(2),
-        harsh: dev(3),
-        // A band-limited mic has no air to fix; don't report the gap as a tone problem.
-        air: if band_limited { 0.0 } else { dev(4) },
-    };
+    // Tone vs the reference curve. Only judged on a clean take: with typing or a loud room the
+    // "talking" frames carry noise too (a real Fantech clip at 15 dB SNR with typing came out
+    // -8 to -23 dB in every band). Deviations are centred on their median, so the result is the
+    // voice's *shape*: a mic that is simply quieter overall, or an off anchor, is not "fixed".
+    let tone = (snr_ok(snr) && noise_kind != NoiseKind::Bursty).then(|| {
+        let one_k = third_octave_db(&speech_spec, 1000.0);
+        let raw: Vec<f32> = REFERENCE.iter().map(|(hz, r)| third_octave_db(&speech_spec, *hz) - one_k - r).collect();
+        // A band-limited mic has no air to fix; leave that band out of the shape.
+        let used = if band_limited { &raw[..4] } else { &raw[..] };
+        let centre = percentile(used, 0.5);
+        ToneDeviation {
+            boom: raw[0] - centre,
+            mud: raw[1] - centre,
+            boxy: raw[2] - centre,
+            harsh: raw[3] - centre,
+            air: if band_limited { 0.0 } else { raw[4] - centre },
+        }
+    });
 
     // Sibilance: typical peak of the 5.5-10 kHz band while talking.
     let hi = {
@@ -378,7 +394,7 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
             slopes.push(per_frame * 100.0);
         }
     }
-    let reverb_s = (slopes.len() >= 5 && snr > 20.0).then(|| {
+    let reverb_s = (slopes.len() >= 5 && snr_ok(snr)).then(|| {
         let s = percentile(&slopes, 0.5);
         (60.0 / -s).clamp(0.05, 3.0)
     });
@@ -500,26 +516,41 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
     p.expander.threshold_db = (r.noise_floor_dbfs + gain + 6.0).clamp(-60.0, -35.0);
 
     // Stage 9: gentle tone correction (half the deviation, only past 3 dB, capped at 4 dB).
-    let fix = |dev: f32| if dev.abs() > 3.0 { (-dev * 0.5).clamp(-4.0, 4.0) } else { 0.0 };
-    p.eq.boom_db = fix(r.tone.boom);
-    p.eq.mud_db = fix(r.tone.mud);
-    p.eq.box_db = fix(r.tone.boxy);
-    p.eq.harsh_db = fix(r.tone.harsh);
-    p.eq.air_db = if r.band_limited { 0.0 } else { fix(r.tone.air) };
-    for (name, v) in [("boomy", p.eq.boom_db), ("muddy", p.eq.mud_db), ("boxy", p.eq.box_db), ("harsh", p.eq.harsh_db)] {
-        if v < 0.0 {
-            did.push(format!("Tamed a {name} tone ({v:.1} dB)"));
-        } else if v > 0.0 {
-            did.push(format!("Filled in a thin spot where voices usually sound {name} (+{v:.1} dB)"));
+    match &r.tone {
+        None => {
+            p.eq.boom_db = 0.0;
+            p.eq.mud_db = 0.0;
+            p.eq.box_db = 0.0;
+            p.eq.harsh_db = 0.0;
+            p.eq.air_db = 0.0;
+            did.push("Left the tone alone: too much background noise in the scan to judge it fairly".into());
         }
-    }
-    if p.eq.air_db > 0.0 {
-        did.push(format!("Added some air to a dull-sounding mic (+{:.1} dB)", p.eq.air_db));
-    } else if p.eq.air_db < 0.0 {
-        did.push(format!("Softened an overly bright top end ({:.1} dB)", p.eq.air_db));
-    }
-    if r.tone.boom > 6.0 {
-        tips.push("Your voice is boomy: you may be very close to the mic. Backing off a few centimetres evens it out.".into());
+        Some(t) => {
+            let fix = |dev: f32| if dev.abs() > 3.0 { (-dev * 0.5).clamp(-4.0, 4.0) } else { 0.0 };
+            p.eq.boom_db = fix(t.boom);
+            p.eq.mud_db = fix(t.mud);
+            p.eq.box_db = fix(t.boxy);
+            p.eq.harsh_db = fix(t.harsh);
+            p.eq.air_db = if r.band_limited { 0.0 } else { fix(t.air) };
+            // (band, what too much sounds like, what too little sounds like, value)
+            let bands = [
+                ("the low body around 150 Hz", "boomy", "thin", p.eq.boom_db),
+                ("the lower mids around 300 Hz", "muddy", "hollow", p.eq.mud_db),
+                ("the mids around 800 Hz", "boxy", "scooped", p.eq.box_db),
+                ("the presence around 3.5 kHz", "harsh", "distant", p.eq.harsh_db),
+                ("the air above 10 kHz", "hissy", "dull", p.eq.air_db),
+            ];
+            for (band, too_much, too_little, v) in bands {
+                if v < 0.0 {
+                    did.push(format!("Lowered {band} ({v:.1} dB): your voice was {too_much} there"));
+                } else if v > 0.0 {
+                    did.push(format!("Lifted {band} (+{v:.1} dB): your voice was {too_little} there"));
+                }
+            }
+            if t.boom > 6.0 {
+                tips.push("Your voice is boomy: you may be very close to the mic. Backing off a few centimetres evens it out.".into());
+            }
+        }
     }
 
     // Stage 10: de-esser starts a little under your typical sibilance (after the gain).
@@ -560,13 +591,15 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         Some(t) if t < 0.8 => Grade::C,
         Some(_) => Grade::D,
     };
-    let worst_tone = [r.tone.boom, r.tone.mud, r.tone.boxy, r.tone.harsh, r.tone.air].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    let tone = match worst_tone {
-        t if t < 3.0 => Grade::A,
-        t if t < 6.0 => Grade::B,
-        t if t < 9.0 => Grade::C,
-        _ => Grade::D,
-    };
+    let tone = r.tone.map(|t| {
+        let worst = [t.boom, t.mud, t.boxy, t.harsh, t.air].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        match worst {
+            w if w < 3.0 => Grade::A,
+            w if w < 6.0 => Grade::B,
+            w if w < 9.0 => Grade::C,
+            _ => Grade::D,
+        }
+    });
     let level = if r.clipping {
         Grade::D
     } else {
@@ -583,7 +616,9 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         b if b >= 7_500.0 => Grade::C,
         _ => Grade::D,
     };
-    let overall = Grade::from_points([noise, room, tone, level, mic].iter().map(|g| g.points()).sum::<f32>() / 5.0);
+    // Average over the areas that were actually graded.
+    let graded: Vec<Grade> = [Some(noise), Some(room), tone, Some(level), Some(mic)].into_iter().flatten().collect();
+    let overall = Grade::from_points(graded.iter().map(|g| g.points()).sum::<f32>() / graded.len() as f32);
 
     r.grades = Some(Grades { noise, room, tone, level, mic, overall });
     r.params = p;

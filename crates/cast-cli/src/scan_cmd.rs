@@ -108,7 +108,7 @@ fn print_report(r: &ScanReport, saved: &Path) {
         "  Noise {}   Room {}   Tone {}   Level {}   Mic {}\n",
         grade(g.noise),
         grade(g.room),
-        grade(g.tone),
+        g.tone.map_or("-", grade),
         grade(g.level),
         grade(g.mic)
     );
@@ -130,11 +130,13 @@ fn print_report(r: &ScanReport, saved: &Path) {
         "  room            {}",
         r.reverb_s.map_or("not enough clear speech to tell".into(), |s| format!("~{s:.2} s reverb"))
     );
-    let t = &r.tone;
-    println!(
-        "  tone vs speech  boom {:+.1}, mud {:+.1}, boxy {:+.1}, harsh {:+.1}, air {:+.1} dB",
-        t.boom, t.mud, t.boxy, t.harsh, t.air
-    );
+    match &r.tone {
+        Some(t) => println!(
+            "  tone shape      boom {:+.1}, mud {:+.1}, boxy {:+.1}, harsh {:+.1}, air {:+.1} dB",
+            t.boom, t.mud, t.boxy, t.harsh, t.air
+        ),
+        None => println!("  tone            not judged (needs your voice 20 dB above a steady background)"),
+    }
     println!("  plosives        {:.0} per minute\n", r.plosives_per_min);
 
     println!("What Cast did:");
