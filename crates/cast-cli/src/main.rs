@@ -109,6 +109,13 @@ enum Command {
         /// Write per-file results to a CSV.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Loudness every clip is brought to before DNSMOS scores it, so level does not bias
+        /// the comparison.
+        #[arg(long, default_value_t = -26.0, allow_negative_numbers = true)]
+        score_lufs: f32,
+        /// Score clips at their own level instead.
+        #[arg(long)]
+        raw_level: bool,
     },
 }
 
@@ -139,11 +146,12 @@ fn main() -> ExitCode {
                 bench::render(&input, &output, engine, &params, &models.unwrap_or_else(default_models_dir))
             })
         }
-        Command::Bench { noisy, clean, engines, preset, models, dnsmos, limit, csv } => {
+        Command::Bench { noisy, clean, engines, preset, models, dnsmos, limit, csv, score_lufs, raw_level } => {
             load_preset(&preset).and_then(|(params, _)| {
                 let models = models.unwrap_or_else(default_models_dir);
                 let dnsmos = dnsmos.unwrap_or_else(|| models.join("DNSMOS_sig_bak_ovr.onnx"));
-                bench::bench(bench::BenchArgs { noisy, clean, engines, params, models, dnsmos, limit, csv })
+                let score_lufs = (!raw_level).then_some(score_lufs);
+                bench::bench(bench::BenchArgs { noisy, clean, engines, params, models, dnsmos, limit, csv, score_lufs })
             })
         }
     };

@@ -46,6 +46,20 @@ pub struct BenchArgs {
     pub dnsmos: PathBuf,
     pub limit: Option<usize>,
     pub csv: Option<PathBuf>,
+    /// Loudness every clip is brought to before DNSMOS scores it (None = as is).
+    pub score_lufs: Option<f32>,
+}
+
+/// 16 kHz audio for DNSMOS, first brought to `lufs` (gain only) when given. DNSMOS scores depend
+/// on playback level, so without this a louder clip can score worse for being louder: the step 4
+/// ablation showed +12 dB of plain gain alone costing 0.18 OVRL on the same audio.
+fn for_scoring(audio: &[f32], lufs: Option<f32>) -> Vec<f32> {
+    let gain = match (lufs, integrated_lufs(audio)) {
+        (Some(target), Some(current)) => 10f32.powf((target - current) / 20.0),
+        _ => 1.0,
+    };
+    let leveled: Vec<f32> = audio.iter().map(|s| s * gain).collect();
+    downsample_48k_to_16k(&leveled)
 }
 
 /// WAV files in a folder (sorted), or the single file given.
@@ -135,7 +149,7 @@ pub fn bench(args: BenchArgs) -> cast_engine::Result<()> {
     for f in &files {
         let audio = wav::read_48k(f)?;
         let clean = clean_for(f).map(|c| wav::read_48k(&c)).transpose()?;
-        let score = dnsmos.as_ref().map(|m| m.score(&downsample_48k_to_16k(&audio))).transpose()?;
+        let score = dnsmos.as_ref().map(|m| m.score(&for_scoring(&audio, args.score_lufs))).transpose()?;
         let sdr = clean.as_ref().map(|c| si_sdr(c, &audio));
         record(&mut input_totals, &mut csv, "input", f, score, sdr, None, integrated_lufs(&audio));
         inputs.push((f.clone(), audio, clean));
@@ -149,7 +163,7 @@ pub fn bench(args: BenchArgs) -> cast_engine::Result<()> {
             let out = r.process(audio);
             let delay = estimate_delay(audio, &out, MAX_DELAY);
             let aligned = &out[delay..];
-            let score = dnsmos.as_ref().map(|m| m.score(&downsample_48k_to_16k(aligned))).transpose()?;
+            let score = dnsmos.as_ref().map(|m| m.score(&for_scoring(aligned, args.score_lufs))).transpose()?;
             let sdr = clean.as_ref().map(|c| si_sdr(c, aligned));
             t.ai_rtf.push(r.ai_real_time_factor());
             t.chain_rtf.push(r.chain_real_time_factor());
@@ -169,6 +183,10 @@ pub fn bench(args: BenchArgs) -> cast_engine::Result<()> {
         "\nOVRL/SIG/BAK: DNSMOS P.835 (1-5, higher is better). SI-SDR: vs clean, dB (needs --clean).\n\
          delay: measured by cross-correlation. AI % / chain %: share of one CPU core."
     );
+    match args.score_lufs {
+        Some(l) => println!("DNSMOS scored with every clip leveled to {l:.0} LUFS (LUFS column is before leveling)."),
+        None => println!("DNSMOS scored at each clip's own level (--raw-level): louder clips can score lower."),
+    }
     if let Some(path) = &args.csv {
         std::fs::write(path, csv)?;
         println!("per-file results: {}", path.display());
@@ -253,6 +271,7 @@ mod tests {
             dnsmos: dir.join("missing.onnx"),
             limit: None,
             csv: Some(csv.clone()),
+            score_lufs: Some(-26.0),
         })
         .unwrap();
         let text = std::fs::read_to_string(&csv).unwrap();
