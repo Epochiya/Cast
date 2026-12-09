@@ -3,3 +3,4 @@
 /models/*.tar.gz
 *.wav
 !tests/**/*.wav
+/models/*.onnx

@@ -19,8 +19,10 @@ jobs:
         id: models
         uses: actions/cache/restore@v4
         with:
-          path: models/*.tar.gz
-          key: models-dfn3-7b14b89
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12
       - name: Fetch models
         if: steps.models.outputs.cache-hit != 'true'
         shell: pwsh
@@ -29,8 +31,10 @@ jobs:
         if: steps.models.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: models/*.tar.gz
-          key: models-dfn3-7b14b89
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12
       # No local Rust toolchain: when Cargo.toml changes, CI resolves the lockfile, uploads it
       # (artifact cargo-lock) and fails at the end until it is committed.
       - name: Resolve lockfile
@@ -42,6 +46,7 @@ jobs:
       - name: Test
         env:
           CAST_MODELS: ${{ github.workspace }}/models
+          CAST_DNSMOS: ${{ github.workspace }}/models/DNSMOS_sig_bak_ovr.onnx
         run: cargo test --workspace --release -- --nocapture
       - name: Clippy
         run: cargo clippy --workspace --all-targets
@@ -52,7 +57,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist/models | Out-Null
           Copy-Item target/release/cast.exe, README.md dist/
-          Copy-Item models/*.tar.gz, models/README.md dist/models/
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md dist/models/
       - uses: actions/upload-artifact@v5
         with:
           name: cast-windows-x64

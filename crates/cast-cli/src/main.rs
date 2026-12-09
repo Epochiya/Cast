@@ -1,3 +1,6 @@
+mod bench;
+mod wav;
+
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -58,6 +61,46 @@ enum Command {
         #[arg(short, long)]
         seconds: Option<u64>,
     },
+    /// Process a WAV file offline through the same pipeline as `run` (48 or 16 kHz in, 48 kHz out).
+    Render {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(short, long, default_value = "dfn3")]
+        engine: EngineKind,
+        /// Built-in preset name or a JSON file.
+        #[arg(short, long, default_value = "podcast")]
+        preset: String,
+        #[arg(long)]
+        intensity: Option<Intensity>,
+        #[arg(short, long)]
+        models: Option<PathBuf>,
+    },
+    /// Compare engines on a folder of WAV files: DNSMOS quality, SI-SDR (with --clean),
+    /// measured delay, CPU and loudness.
+    Bench {
+        /// A noisy WAV file or a folder of them.
+        noisy: PathBuf,
+        /// Folder with the clean originals, same file names (enables SI-SDR).
+        #[arg(long)]
+        clean: Option<PathBuf>,
+        /// Engines to compare, comma-separated.
+        #[arg(short, long, value_delimiter = ',', default_value = "off,rnnoise,dfn3-ll,dfn3")]
+        engines: Vec<EngineKind>,
+        /// Chain preset around the AI. "off" (default) measures the AI alone.
+        #[arg(short, long, default_value = "off")]
+        preset: String,
+        #[arg(short, long)]
+        models: Option<PathBuf>,
+        /// DNSMOS model (default: models/DNSMOS_sig_bak_ovr.onnx next to cast.exe).
+        #[arg(long)]
+        dnsmos: Option<PathBuf>,
+        /// Only the first N files.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Write per-file results to a CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
 }
 
 struct RunArgs {
@@ -77,6 +120,21 @@ fn main() -> ExitCode {
         Command::Presets { name } => presets(name),
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
             run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
+        }
+        Command::Render { input, output, engine, preset, intensity, models } => {
+            load_preset(&preset).and_then(|(mut params, _)| {
+                if let Some(i) = intensity {
+                    params.intensity = i;
+                }
+                bench::render(&input, &output, engine, &params, &models.unwrap_or_else(default_models_dir))
+            })
+        }
+        Command::Bench { noisy, clean, engines, preset, models, dnsmos, limit, csv } => {
+            load_preset(&preset).and_then(|(params, _)| {
+                let models = models.unwrap_or_else(default_models_dir);
+                let dnsmos = dnsmos.unwrap_or_else(|| models.join("DNSMOS_sig_bak_ovr.onnx"));
+                bench::bench(bench::BenchArgs { noisy, clean, engines, params, models, dnsmos, limit, csv })
+            })
         }
     };
     match result {

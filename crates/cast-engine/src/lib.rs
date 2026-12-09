@@ -7,8 +7,11 @@
 mod ai;
 mod denoise;
 mod devices;
+pub mod dnsmos;
 pub mod dsp;
 mod engine;
+pub mod metrics;
+pub mod offline;
 mod processor;
 mod stats;
 

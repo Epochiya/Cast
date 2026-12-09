@@ -1,18 +1,21 @@
-# Download the DeepFilterNet models into this folder (pinned commit, official repo).
+# Download the model files into this folder from their official repos, at pinned commits.
 $ErrorActionPreference = 'Stop'
-$rev = '7b14b895fe7fc42cab72b4a4c1e49c982bd6404b'
-$base = "https://github.com/Rikorose/DeepFilterNet/raw/$rev/models"
-$files = @{
-    'DeepFilterNet3_ll_onnx.tar.gz' = 36359660
-    'DeepFilterNet3_onnx.tar.gz'    = 7983136
+$dfn = 'https://github.com/Rikorose/DeepFilterNet/raw/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models'
+$dns = 'https://github.com/microsoft/DNS-Challenge/raw/785ab12275d5cf9341c5e946b0eee9f8825ece3b/DNSMOS/DNSMOS'
+# local name = (url, expected size)
+$files = [ordered]@{
+    'DeepFilterNet3_ll_onnx.tar.gz' = @("$dfn/DeepFilterNet3_ll_onnx.tar.gz", 36359660)
+    'DeepFilterNet3_onnx.tar.gz'    = @("$dfn/DeepFilterNet3_onnx.tar.gz", 7983136)
+    'DNSMOS_sig_bak_ovr.onnx'       = @("$dns/sig_bak_ovr.onnx", 1157965)
 }
 foreach ($name in $files.Keys) {
+    $url, $expected = $files[$name]
     $dest = Join-Path $PSScriptRoot $name
-    if ((Test-Path $dest) -and (Get-Item $dest).Length -eq $files[$name]) { Write-Host "have $name"; continue }
+    if ((Test-Path $dest) -and (Get-Item $dest).Length -eq $expected) { Write-Host "have $name"; continue }
     for ($try = 1; ; $try++) {
         Write-Host "fetching $name (try $try)"
         try {
-            Invoke-WebRequest -Uri "$base/$name" -OutFile $dest -UseBasicParsing
+            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
             break
         } catch {
             if ($try -ge 5) { throw }
@@ -21,5 +24,5 @@ foreach ($name in $files.Keys) {
         }
     }
     $size = (Get-Item $dest).Length
-    if ($size -ne $files[$name]) { throw "$name is $size bytes, expected $($files[$name])" }
+    if ($size -ne $expected) { throw "$name is $size bytes, expected $expected" }
 }
