@@ -40,8 +40,8 @@ enum Command {
         /// Part of the output's name (default: the first virtual cable found, e.g. "CABLE Input").
         #[arg(short, long)]
         output: Option<String>,
-        /// Noise removal: off, rnnoise (~10 ms, lightest), dfn3-ll (~20 ms, heavy on CPU) or
-        /// dfn3 (default: best quality, ~40 ms).
+        /// Noise removal: off, rnnoise (10 ms, lightest), dfn3-ll (10 ms, heavy on CPU) or
+        /// dfn3 (default: best quality per CPU, 30 ms).
         #[arg(short, long, default_value = "dfn3")]
         engine: EngineKind,
         /// Built-in preset name or a JSON file. A file is reloaded whenever you save it.

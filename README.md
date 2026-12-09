@@ -9,27 +9,35 @@ real mic -> Cast engine (AI + DSP) -> virtual mic "Cast Mic" -> Discord / OBS / 
 Goal: sound like a podcast mic from any mic, with one scan and no knob-twiddling. 100% local, no account, no telemetry.
 The full plan is in [docs/SPEC.md](docs/SPEC.md).
 
-## Status: build step 2 — AI noise removal
+## Status: build steps 1–4 done (engine, AI, DSP chain, test tools)
 
 The engine takes the mic, cuts it into 10 ms blocks at 48 kHz mono, removes noise on its own AI thread
-and writes the result to a virtual audio cable, with meters and latency/dropout counters. No DSP chain yet.
+and writes the result to a virtual audio cable, through the full DSP chain (gain, high-pass, hum,
+expander, plosives, EQ, de-esser, compressor, tone, breaths, AGC, true-peak limiter), with meters.
 
-| `--engine` | Model | Delay | CPU (share of one core, measured on the dev PC) |
+| `--engine` | Model | Model delay (measured) | CPU (share of one core, dev PC, live) |
 |---|---|---|---|
 | `off` | none | 0 ms | — |
-| `rnnoise` | RNNoise (nnnoiseless) | ~10 ms | ~1% |
-| `dfn3-ll` | DeepFilterNet3, no lookahead | ~20 ms | ~30% |
-| `dfn3` (default) | DeepFilterNet3 | ~40 ms | ~8% |
+| `rnnoise` | RNNoise (nnnoiseless) | 10 ms | ~1% |
+| `dfn3-ll` | DeepFilterNet3, no lookahead | 10 ms | ~30% |
+| `dfn3` (default) | DeepFilterNet3 | 30 ms | ~8% |
 
-`dfn3` is the default: the better model at a quarter of the CPU. The ~20 ms it adds over `dfn3-ll`
-is not noticeable in calls or on stream.
+`dfn3` is the default: the better model at a quarter of the CPU of `dfn3-ll`, for 20 ms more delay.
 
-Measured mic-to-output delay on the dev PC (20 ms buffer, 0 dropouts): `off` 40 ms, `rnnoise` 51 ms,
-`dfn3-ll` 60 ms, `dfn3` 80 ms (mic device ~10 + queue 20 + model + output device ~10).
-Model delays are the published figures, not yet measured; the step 4 harness will measure them.
+Mic-to-output delay = mic device ~10 + queue 20 (`--buffer-ms`) + model + chain 1.4 + output device ~10 ms,
+so about 51 ms with `rnnoise` and 71 ms with `dfn3`.
 
-Watchdog: a block the AI hasn't finished 30 ms after capture goes out raw, so you are never silent;
+Watchdog: a block the AI hasn't finished when it is due goes out raw, so you are never silent;
 after 3 late blocks in a row Cast switches to RNNoise.
+
+## Testing tools
+
+```powershell
+.\dist\cast.exe capture mic.wav --input "Fantech" --seconds 30   # developer tool: raw mic to WAV
+.\dist\cast.exe render mic.wav out.wav --preset podcast          # same pipeline as live, offline
+.\dist\cast.exe bench mic.wav --csv results.csv                  # compare engines: DNSMOS, delay, CPU
+.\dist\cast.exe bench noisy\ --clean clean\                      # adds SI-SDR against clean originals
+```
 
 ## Try it
 

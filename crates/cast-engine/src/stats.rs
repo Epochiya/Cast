@@ -221,6 +221,6 @@ mod tests {
         assert!((snap.ai_real_time_factor() - 0.2).abs() < 1e-4);
         assert_eq!(snap.engine, EngineKind::DeepFilterLl);
         let chain = crate::dsp::chain::CHAIN_LATENCY_MS;
-        assert!((snap.total_latency_ms() - 30.0 - chain).abs() < 1e-3);
+        assert!((snap.total_latency_ms() - 20.0 - chain).abs() < 1e-3);
     }
 }

@@ -19,7 +19,7 @@ pub enum EngineKind {
     Off,
     /// RNNoise (nnnoiseless): tiny and fast, ~10 ms. Also the watchdog fallback.
     RnNoise,
-    /// DeepFilterNet3 low-latency model (no lookahead): ~20 ms less delay, but ~4x the CPU of `DeepFilter`.
+    /// DeepFilterNet3 low-latency model (no lookahead): 20 ms less delay, but ~3-4x the CPU of `DeepFilter`.
     DeepFilterLl,
     /// DeepFilterNet3 standard model (with lookahead). The default: best quality per CPU.
     DeepFilter,
@@ -37,13 +37,14 @@ impl EngineKind {
         }
     }
 
-    /// Delay the algorithm itself adds, from the models' published figures.
+    /// Delay the model adds, measured with `cast bench` (cross-correlation, 2026-12-09).
+    /// The published figures (20 / 40 ms for the DeepFilterNet models) are 10 ms high.
     pub fn algorithmic_latency_ms(self) -> f32 {
         match self {
             Self::Off => 0.0,
             Self::RnNoise => 10.0,
-            Self::DeepFilterLl => 20.0,
-            Self::DeepFilter => 40.0,
+            Self::DeepFilterLl => 10.0,
+            Self::DeepFilter => 30.0,
         }
     }
 
