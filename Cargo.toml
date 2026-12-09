@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cast-engine", "crates/cast-cli"]
+members = ["crates/cast-engine", "crates/cast-cli", "crates/cast-app"]
 
 [workspace.package]
 version = "0.1.0"

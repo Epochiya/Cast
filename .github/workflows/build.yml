@@ -15,6 +15,26 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # The app embeds the built UI, and tauri-build needs the icons, before any cargo step.
+      # No local Node either: npm resolves ui/package-lock.json here (artifact npm-lock) and the
+      # last step fails until it is committed, like Cargo.lock.
+      - name: Build UI and icons
+        working-directory: ui
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+          if ($LASTEXITCODE) { exit 1 }
+          npx tauri icon ../crates/cast-app/icons/source.png -o ../crates/cast-app/icons
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: npm-lock
+          path: ui/package-lock.json
       - name: Restore models
         id: models
         uses: actions/cache/restore@v4
@@ -51,17 +71,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets
       - name: Build release
-        run: cargo build --release -p cast-cli
+        run: cargo build --release -p cast-cli -p cast-app
       - name: Stage
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist/models | Out-Null
           Copy-Item target/release/cast.exe, README.md dist/
+          Copy-Item target/release/cast-app.exe dist/Cast.exe
           Copy-Item models/*.tar.gz, models/*.onnx, models/README.md dist/models/
       - uses: actions/upload-artifact@v5
         with:
           name: cast-windows-x64
           path: dist/
           if-no-files-found: error
-      - name: Lockfile is committed
-        run: git diff --exit-code --stat Cargo.lock
+      - name: Lockfiles are committed
+        shell: pwsh
+        run: |
+          git diff --exit-code --stat Cargo.lock
+          if ($LASTEXITCODE) { Write-Error "Cargo.lock changed: commit the cargo-lock artifact"; exit 1 }
+          if (-not (git ls-files ui/package-lock.json)) { Write-Error "ui/package-lock.json is not committed: commit the npm-lock artifact"; exit 1 }
+          git diff --exit-code --stat ui/package-lock.json
+          if ($LASTEXITCODE) { Write-Error "ui/package-lock.json changed: commit the npm-lock artifact"; exit 1 }
