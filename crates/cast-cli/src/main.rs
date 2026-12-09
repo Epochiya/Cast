@@ -1,4 +1,5 @@
 mod bench;
+mod devices_cmd;
 mod scan_cmd;
 mod wav;
 
@@ -28,6 +29,8 @@ struct Cli {
 enum Command {
     /// List audio inputs and outputs.
     List,
+    /// Developer view: mics with their Windows enhancements state and the apps using them; --watch for changes.
+    Devices(devices_cmd::DevicesArgs),
     /// List the built-in presets, or print one as JSON to start your own:
     /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
     Presets {
@@ -155,6 +158,7 @@ struct RunArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
+        Command::Devices(args) => devices_cmd::run(args),
         Command::Presets { name } => presets(name),
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
             run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })

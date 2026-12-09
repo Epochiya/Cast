@@ -16,6 +16,8 @@ pub mod offline;
 mod processor;
 pub mod scan;
 mod stats;
+#[cfg(windows)]
+pub mod winaudio;
 
 pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};
 pub use devices::{find_virtual_output, list_devices, DeviceInfo};
