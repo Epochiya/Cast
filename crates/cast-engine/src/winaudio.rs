@@ -148,7 +148,7 @@ pub fn capture_details() -> Vec<CaptureDetails> {
 /// Enhancements state of the first active capture endpoint whose name contains `query` (any case), or of
 /// the default mic when `query` is `None`. `Unknown` if there's no such device.
 pub fn enhancements(query: Option<&str>) -> Enhancements {
-    with_capture_device(query, |dev, id| read_enhancements(dev, id)).unwrap_or(Enhancements::Unknown)
+    with_capture_device(query, read_enhancements).unwrap_or(Enhancements::Unknown)
 }
 
 /// Processes with a live (not expired) audio session on the first active capture endpoint whose name
