@@ -1,4 +1,5 @@
 mod bench;
+mod doctor;
 mod scan_cmd;
 mod wav;
 
@@ -28,6 +29,12 @@ struct Cli {
 enum Command {
     /// List audio inputs and outputs.
     List,
+    /// Check the setup (VB-CABLE, 48 kHz, mic, model files, CPU) and print a fix for each problem.
+    Doctor {
+        /// Folder with the models (default: "models" next to cast.exe).
+        #[arg(short, long)]
+        models: Option<PathBuf>,
+    },
     /// List the built-in presets, or print one as JSON to start your own:
     /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
     Presets {
@@ -155,6 +162,7 @@ struct RunArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
+        Command::Doctor { models } => doctor::run(models.unwrap_or_else(default_models_dir)),
         Command::Presets { name } => presets(name),
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
             run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
@@ -203,7 +211,7 @@ fn list() -> cast_engine::Result<()> {
     }
     match find_virtual_output() {
         Some(name) => println!("Cast will send to: {name}"),
-        None => println!("No virtual cable found. Install VB-CABLE, or pass --output to pick an output."),
+        None => println!("No virtual cable found. Install VB-CABLE (`cast doctor` checks the setup), or pass --output."),
     }
     Ok(())
 }
@@ -539,6 +547,15 @@ mod tests {
         assert_eq!(engine, EngineKind::DeepFilter, "default engine");
         assert!(Cli::try_parse_from(["cast", "run", "--engine", "bogus"]).is_err());
         assert!(Cli::try_parse_from(["cast", "run", "--intensity", "loud"]).is_err());
+    }
+
+    #[test]
+    fn doctor_flags_parse() {
+        let cli = Cli::try_parse_from(["cast", "doctor"]).unwrap();
+        assert!(matches!(cli.command, Command::Doctor { models: None }));
+        let cli = Cli::try_parse_from(["cast", "doctor", "--models", "m"]).unwrap();
+        let Command::Doctor { models } = cli.command else { panic!() };
+        assert_eq!(models, Some(PathBuf::from("m")));
     }
 
     #[test]
