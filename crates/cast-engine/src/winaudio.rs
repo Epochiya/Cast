@@ -157,6 +157,12 @@ pub fn apps_using(query: &str) -> Vec<AppSession> {
     with_capture_device(Some(query), |dev, _| sessions(dev)).unwrap_or_default()
 }
 
+/// (endpoint id, friendly name) of the first active capture endpoint whose name contains `query` (any
+/// case), or of the default mic when `query` is `None`. The id is the key for per-mic profiles.
+pub fn find_capture(query: Option<&str>) -> Option<(String, String)> {
+    with_capture_device(query, |dev, id| (id.to_string(), device_name(dev).unwrap_or_else(|| "<unnamed>".into())))
+}
+
 /// Starts a background thread that reports device changes (both flows; filter on `flow` for mics).
 /// Events stop when the [`DeviceWatcher`] is dropped. Fails only if Core Audio can't be reached.
 pub fn watch_devices() -> Result<DeviceWatcher> {
@@ -662,6 +668,7 @@ mod tests {
         let details = capture_details();
         println!("capture endpoints here: {}", details.len());
         assert!(apps_using("no such device 7f3a").is_empty());
+        assert_eq!(find_capture(Some("no such device 7f3a")), None);
         assert_eq!(enhancements(Some("no such device 7f3a")), Enhancements::Unknown);
         let _ = enhancements(None);
         // Registering for notifications works even with no devices; dropping must not hang.
