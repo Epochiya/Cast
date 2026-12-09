@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use df::tract::{DfParams, DfTract, RuntimeParams};
+use df::tract::{DfParams, DfTract, ReduceMask, RuntimeParams};
 use ndarray::Array2;
 
 use crate::resample::{DelayLine, Downsampler, Upsampler, BLOCK_16K, RATIO, ROUND_TRIP_48K};
@@ -41,7 +41,10 @@ impl Hush {
         if !file.is_file() {
             return Err(format!("voice model not found: {} (run models/fetch.ps1)", file.display()).into());
         }
-        let model = DfTract::new(DfParams::new(file.to_path_buf())?, &RuntimeParams::default_with_ch(1))?;
+        // The settings Hush's own runtime uses (weya_nc): frames are zeroed below -15 dB local
+        // SNR (the deep_filter default, -10, cut real speech) and both stages run up to 35 dB.
+        let runtime = RuntimeParams::new(1, 0.0, 100.0, -15.0, 35.0, 35.0, ReduceMask::MAX);
+        let model = DfTract::new(DfParams::new(file.to_path_buf())?, &runtime)?;
         if model.sr != SAMPLE_RATE as usize / RATIO || model.hop_size != BLOCK_16K {
             return Err(format!(
                 "voice model runs at {} Hz / {} samples per hop; Cast needs 16000 / {BLOCK_16K}",
