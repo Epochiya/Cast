@@ -1,0 +1,85 @@
+name: bwe-research
+
+# Research for docs/BWE.md (step 6, bandwidth extension). Not part of Cast's build or release:
+# exports AP-BWE to ONNX, checks it with tract (Cast's runtime), and measures quality, delay and CPU.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tools/bwe/**
+      - .github/workflows/bwe-research.yml
+
+jobs:
+  apbwe:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      APBWE_COMMIT: 751710f22404c27e5bcc983248f8b856a04b8422
+      # g_16kto48k from the authors' Drive folder (README "pretrained weights", 16kto48k).
+      APBWE_CKPT_ID: 1HYkD_5ha9GMrjzbTiSFiO1uQQwxXET15
+      APBWE_CKPT_SIZE: 119097961
+      # VoiceBank clean test set, University of Edinburgh DataShare, doi:10.7488/ds/2117, CC BY 4.0.
+      VB_CLEAN_URL: https://datashare.ed.ac.uk/bitstream/handle/10283/2791/clean_testset_wav.zip?sequence=1&isAllowed=y
+      VB_CLEAN_SIZE: 147849216
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.3.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "numpy<2" scipy==1.13.1 soundfile==0.12.1 onnx==1.16.1 onnxruntime==1.18.1 matplotlib==3.8.4
+      - name: AP-BWE source at the pinned commit
+        shell: pwsh
+        run: |
+          git clone --quiet https://github.com/yxlu-0102/AP-BWE apbwe
+          git -C apbwe checkout --quiet $env:APBWE_COMMIT
+          Get-Content apbwe/weights_LICENSE.txt
+      - name: AP-BWE checkpoint (size-checked)
+        shell: pwsh
+        run: |
+          $url = "https://drive.usercontent.google.com/download?id=$env:APBWE_CKPT_ID&export=download&confirm=t"
+          Invoke-WebRequest -Uri $url -OutFile g_16kto48k -UseBasicParsing
+          $size = (Get-Item g_16kto48k).Length
+          if ($size -ne [long]$env:APBWE_CKPT_SIZE) { throw "checkpoint is $size bytes, expected $env:APBWE_CKPT_SIZE" }
+          (Get-FileHash g_16kto48k -Algorithm SHA256).Hash
+      - name: Restore VoiceBank
+        id: vb
+        uses: actions/cache/restore@v4
+        with:
+          path: data/clean_testset_wav
+          key: voicebank-clean-testset-147849216
+      - name: VoiceBank clean test set (size-checked)
+        if: steps.vb.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force data | Out-Null
+          Invoke-WebRequest -Uri $env:VB_CLEAN_URL -OutFile data/clean.zip -UseBasicParsing
+          $size = (Get-Item data/clean.zip).Length
+          if ($size -ne [long]$env:VB_CLEAN_SIZE) { throw "zip is $size bytes, expected $env:VB_CLEAN_SIZE" }
+          Expand-Archive data/clean.zip -DestinationPath data
+          Remove-Item data/clean.zip
+      - name: Save VoiceBank
+        if: steps.vb.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: data/clean_testset_wav
+          key: voicebank-clean-testset-147849216
+      - name: Export, check and measure (onnxruntime, 1 thread)
+        run: python tools/bwe/apbwe_eval.py --apbwe apbwe --ckpt g_16kto48k --clean data/clean_testset_wav --out out --files 10
+      - uses: dtolnay/rust-toolchain@stable
+      - name: tract probe (Cast's runtime, tract 0.21.4)
+        shell: pwsh
+        run: |
+          cargo run --release --quiet --manifest-path tools/bwe/tract-probe/Cargo.toml -- out | Tee-Object out/tract.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: bwe-results
+          path: |
+            out/results.json
+            out/tract.txt
+          if-no-files-found: warn
