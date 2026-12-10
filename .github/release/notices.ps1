@@ -45,6 +45,12 @@ foreach ($row in Get-Content models/README.md | Where-Object { $_ -match '^\|\s*
 Add 'CC BY 4.0 text: https://creativecommons.org/licenses/by/4.0/legalcode'
 Add 'DeepFilterNet license texts: see the deep_filter crate below (same repository).'
 Add 'RNNoise weights are built into the nnnoiseless crate (listed below).'
+# License files shipped next to a model (models\LICENSE-<name>.txt) go into the texts below.
+foreach ($f in Get-ChildItem models -Filter 'LICENSE-*.txt' -File) {
+    $model = $f.BaseName -replace '^LICENSE-', ''
+    Add "Full license text of the $model model: models\$($f.Name) (also below)."
+    Add-Text "$model model" $f.FullName
+}
 Add
 
 # --- Rust crates ---

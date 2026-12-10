@@ -79,7 +79,7 @@ jobs:
           Copy-Item target/release/cast.exe, README.md dist/
           # Not "Cast.exe": Windows file names ignore case, so it would overwrite the CLI's cast.exe.
           Copy-Item target/release/cast-app.exe dist/CastApp.exe
-          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md dist/models/
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md, models/LICENSE-*.txt dist/models/
       - uses: actions/upload-artifact@v5
         with:
           name: cast-windows-x64

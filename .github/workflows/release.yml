@@ -77,7 +77,7 @@ jobs:
           path: |
             models/*.tar.gz
             models/*.onnx
-          key: models-dfn3-7b14b89-dnsmos-785ab12
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
       - name: Fetch models
         if: steps.models.outputs.cache-hit != 'true'
         shell: pwsh
@@ -89,7 +89,7 @@ jobs:
           path: |
             models/*.tar.gz
             models/*.onnx
-          key: models-dfn3-7b14b89-dnsmos-785ab12
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
       # --locked: a release builds exactly the committed Cargo.lock.
       - name: Build release
         run: cargo build --release --locked -p cast-cli -p cast-app
@@ -104,7 +104,7 @@ jobs:
           Copy-Item target/release/cast-app.exe "$dir/CastApp.exe"
           Copy-Item target/release/cast.exe "$dir/cast.exe"
           Copy-Item README.md $dir
-          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md "$dir/models/"
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md, models/LICENSE-*.txt "$dir/models/"
           if (Test-Path docs/VBCABLE.md) {
             Copy-Item docs/VBCABLE.md "$dir/docs/"
           } else {

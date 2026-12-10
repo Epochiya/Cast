@@ -11,6 +11,7 @@
       "../../models/*.tar.gz": "models/",
       "../../models/*.onnx": "models/",
       "../../models/README.md": "models/README.md",
+      "../../models/LICENSE-*.txt": "models/",
       "../../docs/VBCABLE.md": "docs/VBCABLE.md",
       "../../README.md": "README.md"
     },
