@@ -3,6 +3,7 @@
 
 mod host;
 mod preview_host;
+mod updates;
 
 use tauri::Manager;
 
@@ -27,6 +28,9 @@ fn main() {
             host::scan,
             preview_host::preview_play,
             preview_host::preview_stop,
+            updates::check_for_update,
+            updates::get_update_setting,
+            updates::set_update_setting,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cast");

@@ -26,3 +26,9 @@ export function on(event, handler) {
   const pending = listen(event, (e) => handler(e.payload));
   return () => pending.then((unlisten) => unlisten());
 }
+
+// Optional update check (off by default; crates/cast-app/src/updates.rs).
+/** -> { current, latest, up_to_date, url, notes }; rejects while the setting is off. */
+export const checkForUpdate = () => invoke('check_for_update');
+export const getUpdateSetting = () => invoke('get_update_setting');
+export const setUpdateSetting = (enabled) => invoke('set_update_setting', { enabled });
