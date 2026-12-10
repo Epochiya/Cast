@@ -10,6 +10,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::ai::{self, AiReceiver, AiSender, AiThread, Block, FALLBACK_AFTER};
 use crate::devices::{find_device, pick_config};
 use crate::dsp::chain::{self, ChainControl, PreChain};
+use crate::monitor::{self, MonitorConfig, MonitorControl, MonitorTap};
 use crate::{ChainParams, EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
 /// Raw blocks queued between mic and output: 640 ms of slack.
@@ -47,6 +48,8 @@ pub struct Engine {
     // Field order is drop order: stop the audio callbacks first, then join the AI thread.
     _input: Stream,
     _output: Stream,
+    /// The headphone monitor stream (control side).
+    monitor: Mutex<MonitorControl>,
     ai: Option<AiThread>,
     chain: Mutex<ChainControl>,
     pub stats: Arc<Stats>,
@@ -64,7 +67,30 @@ impl Engine {
         }
         if let Some(ai) = &self.ai {
             ai.set_max_reduction(params.effective().denoise.max_reduction_db);
+            ai.set_voices(params.voices.enabled);
         }
+    }
+
+    /// Mute (or push-to-talk released): the output fades to silence over 10 ms, meters keep
+    /// reading. Lock-free; safe to call from any thread, as often as a key repeats.
+    pub fn set_muted(&self, muted: bool) {
+        self.stats.muted.store(muted, Relaxed);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.stats.muted.load(Relaxed)
+    }
+
+    /// Start, re-level, switch or stop (`None`) monitoring yourself on a second output.
+    /// Opens and closes the device here, on the calling thread, never on the audio threads.
+    pub fn set_monitor(&self, config: Option<MonitorConfig>) -> Result<()> {
+        let mut m = self.monitor.lock().map_err(|_| "monitor control poisoned")?;
+        m.set(config.as_ref())
+    }
+
+    /// Full name of the device being monitored on, if the monitor is on.
+    pub fn monitor_device(&self) -> Option<String> {
+        self.monitor.lock().ok()?.device_name().map(str::to_string)
     }
 
     pub fn start(config: &EngineConfig, params: &ChainParams) -> Result<Engine> {
@@ -87,18 +113,20 @@ impl Engine {
         let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000)
             .clamp(BLOCK_SIZE / 2, RAW_QUEUE_BLOCKS * BLOCK_SIZE / 4);
 
-        let (ai_thread, ai_tx, ai_rx) = if config.engine == EngineKind::Off {
+        let (ai_thread, ai_tx, ai_rx) = if config.engine == EngineKind::Off && !params.voices.enabled {
             stats.set_engine(EngineKind::Off);
             (None, None, None)
         } else {
             let reduction = params.effective().denoise.max_reduction_db;
-            let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, stats.clone())?;
+            let voices = params.voices.enabled;
+            let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, voices, stats.clone())?;
             (Some(t), Some(s), Some(r))
         };
 
         let (pre, post, control) = chain::build(params, stats.clone());
         let sink = InputSink::new(raw_tx, ai_tx, Some(pre), stats.clone());
-        let source = OutputSource::new(raw_rx, ai_rx, post, stats.clone(), target);
+        let (monitor, tap) = monitor::link();
+        let source = OutputSource::new(raw_rx, ai_rx, post, stats.clone(), target).with_monitor(tap);
 
         let input_stream = match in_sc.sample_format() {
             SampleFormat::F32 => build_input::<f32>(&input, &in_cfg, sink)?,
@@ -120,6 +148,7 @@ impl Engine {
         Ok(Engine {
             _input: input_stream,
             _output: output_stream,
+            monitor: Mutex::new(monitor),
             ai: ai_thread,
             chain: Mutex::new(control),
             stats,
@@ -243,6 +272,32 @@ struct OutputSource<P> {
     /// Playing silence until `target` samples are queued (at start and after running dry).
     priming: bool,
     late_in_row: u32,
+    /// Mute / push-to-talk gain.
+    fade: Fade,
+    /// Copies what is played to the monitor (headphones), when one is on.
+    monitor: Option<MonitorTap>,
+}
+
+/// Samples a mute or unmute takes (10 ms): a ramp, not a click.
+const FADE_SAMPLES: usize = BLOCK_SIZE;
+
+/// Output gain that ramps linearly to 0 (muted) or 1 over `FADE_SAMPLES`.
+struct Fade {
+    gain: f32,
+}
+
+impl Default for Fade {
+    fn default() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+impl Fade {
+    fn next(&mut self, muted: bool) -> f32 {
+        let step = 1.0 / FADE_SAMPLES as f32;
+        self.gain = if muted { (self.gain - step).max(0.0) } else { (self.gain + step).min(1.0) };
+        self.gain
+    }
 }
 
 impl<P: Processor> OutputSource<P> {
@@ -259,7 +314,14 @@ impl<P: Processor> OutputSource<P> {
             max_fill: target + 3 * BLOCK_SIZE,
             priming: true,
             late_in_row: 0,
+            fade: Fade::default(),
+            monitor: None,
         }
+    }
+
+    fn with_monitor(mut self, tap: MonitorTap) -> Self {
+        self.monitor = Some(tap);
+        self
     }
 
     /// Samples queued: what is left of the current block plus whole raw blocks waiting.
@@ -283,6 +345,11 @@ impl<P: Processor> OutputSource<P> {
             self.priming = false;
         }
 
+        if let Some(m) = &mut self.monitor {
+            m.poll();
+        }
+        let muted = self.stats.muted.load(Relaxed);
+
         let mut peak = 0.0f32;
         let mut ran_dry = false;
         for frame in data.chunks_exact_mut(channels) {
@@ -297,7 +364,12 @@ impl<P: Processor> OutputSource<P> {
                 self.pos += 1;
                 s
             };
+            // The meter reads the voice even while muted, so you can see you're talking.
             peak = peak.max(s.abs());
+            let s = s * self.fade.next(muted);
+            if let Some(m) = &mut self.monitor {
+                m.push(s);
+            }
             frame.fill(T::from_sample(s));
         }
         if ran_dry {
@@ -476,5 +548,54 @@ mod tests {
         assert!(source.ai.as_ref().unwrap().shared.fallback.load(Relaxed));
         assert_eq!(stats.fallbacks.load(Relaxed), 1);
         assert_eq!(stats.snapshot().engine, EngineKind::RnNoise);
+    }
+
+    #[test]
+    fn fade_ramps_over_10_ms_without_steps() {
+        let mut f = Fade::default();
+        let down: Vec<f32> = (0..FADE_SAMPLES + 10).map(|_| f.next(true)).collect();
+        assert!(down.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] <= 1.0 / FADE_SAMPLES as f32 + 1e-6));
+        assert!(down[FADE_SAMPLES / 2] > 0.4 && down[FADE_SAMPLES / 2] < 0.6, "halfway at 5 ms");
+        assert!(down[FADE_SAMPLES - 1] < 1e-4 && down[FADE_SAMPLES] == 0.0, "silent after 10 ms");
+        let up: Vec<f32> = (0..FADE_SAMPLES + 1).map(|_| f.next(false)).collect();
+        assert!(up[FADE_SAMPLES - 1] > 0.9999 && up[FADE_SAMPLES] == 1.0, "back after 10 ms");
+        assert!(up.windows(2).all(|w| w[1] >= w[0]));
+    }
+
+    #[test]
+    fn mute_silences_the_output_but_meters_keep_reading() {
+        let (mut sink, mut source, stats) = pipe(BLOCK_SIZE, Passthrough);
+        capture(&mut sink, 0..4, 0.5);
+        stats.muted.store(true, Relaxed);
+        let mut out = vec![1.0f32; 4 * BLOCK_SIZE];
+        source.render(&mut out, 1);
+        assert!(out[0] > 0.0 && out[0] < 0.5, "fades out, no click");
+        assert!(out[BLOCK_SIZE..].iter().all(|&s| s == 0.0), "silent after the 10 ms fade");
+        let snap = stats.snapshot();
+        assert!(snap.muted);
+        assert!((snap.out_peak - 3.5).abs() < 1e-6, "meter still sees the voice: {}", snap.out_peak);
+
+        stats.muted.store(false, Relaxed);
+        capture(&mut sink, 4..6, 0.5);
+        let mut out = vec![0.0f32; 2 * BLOCK_SIZE];
+        source.render(&mut out, 1);
+        assert!(out[0] > 0.0 && out[0] < 4.5 * 0.01, "fades back in");
+        assert_eq!(out[2 * BLOCK_SIZE - 1], 5.5, "fully back after 10 ms");
+    }
+
+    #[test]
+    fn monitor_gets_exactly_what_is_played() {
+        let (mut control, tap) = crate::monitor::link();
+        let (mut sink, source, stats) = pipe(BLOCK_SIZE, Gain(2.0));
+        let mut source = source.with_monitor(tap);
+        let (tx, mut rx) = RingBuffer::new(4 * BLOCK_SIZE);
+        control.attach_for_test(tx);
+        capture(&mut sink, 0..2, 0.25);
+        stats.muted.store(true, Relaxed);
+        let mut out = vec![0.0f32; 2 * 2 * BLOCK_SIZE];
+        source.render(&mut out, 2);
+        let mono: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        let heard: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(heard, mono, "one sample per frame, after mute");
     }
 }

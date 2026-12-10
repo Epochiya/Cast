@@ -1,4 +1,6 @@
 <script>
+  import AbPlayer from './AbPlayer.svelte';
+
   let { report, onUse, onRescan, onBack } = $props();
 
   const fmt = (v, d = 0) => (v === null || v === undefined ? '–' : Number(v).toFixed(d));
@@ -54,6 +56,8 @@
         {/each}
       </div>
     </div>
+
+    <AbPlayer />
 
     <div class="cols">
       <div class="card list">

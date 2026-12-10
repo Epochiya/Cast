@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::time::Duration;
 
 use crate::EngineKind;
@@ -54,6 +54,8 @@ pub struct Stats {
     pub output_latency_us: AtomicU32,
 
     /// Engine currently processing (changes on fallback). See [`EngineKind`].
+    /// Output muted (also push-to-talk released). Meters keep reading while muted.
+    pub muted: AtomicBool,
     pub engine: AtomicU8,
     /// Times the watchdog switched to RNNoise.
     pub fallbacks: AtomicU64,
@@ -63,6 +65,8 @@ pub struct Stats {
     pub ai_skipped: AtomicU64,
     /// Blocks where the model returned an error (raw passed through).
     pub ai_errors: AtomicU64,
+    /// Delay of the other-voices stage while it runs (0 when off), microseconds.
+    pub voices_latency_us: AtomicU32,
     pub ai_ns_max: AtomicU64,
     pub ai_ns_total: AtomicU64,
     pub ai_blocks: AtomicU64,
@@ -92,11 +96,14 @@ pub struct StatsSnapshot {
     pub buffered_ms: f32,
     pub input_latency_ms: f32,
     pub output_latency_ms: f32,
+    pub muted: bool,
     pub engine: EngineKind,
     pub fallbacks: u64,
     pub ai_misses: u64,
     pub ai_skipped: u64,
     pub ai_errors: u64,
+    /// Delay of the other-voices stage while it runs (0 when off).
+    pub voices_latency_ms: f32,
     /// Slowest model call since the last read.
     pub ai_us_max: f32,
     /// Average model call over the whole run.
@@ -113,11 +120,12 @@ pub struct StatsSnapshot {
 
 impl StatsSnapshot {
     /// Mic-to-virtual-mic delay: input device + queue (the AI works inside this window)
-    /// + the model's own delay + the chain's limiter lookahead + output device.
+    /// + the model's own delay (and the voice stage's) + the chain's limiter lookahead + output device.
     pub fn total_latency_ms(&self) -> f32 {
         self.input_latency_ms
             + self.buffered_ms
             + self.engine.algorithmic_latency_ms()
+            + self.voices_latency_ms
             + crate::dsp::chain::CHAIN_LATENCY_MS
             + self.output_latency_ms
     }
@@ -144,11 +152,13 @@ impl Stats {
             buffered_ms: ms(self.buffered.load(Relaxed)),
             input_latency_ms: self.input_latency_us.load(Relaxed) as f32 / 1000.0,
             output_latency_ms: self.output_latency_us.load(Relaxed) as f32 / 1000.0,
+            muted: self.muted.load(Relaxed),
             engine: EngineKind::from_index(self.engine.load(Relaxed)),
             fallbacks: self.fallbacks.load(Relaxed),
             ai_misses: self.ai_misses.load(Relaxed),
             ai_skipped: self.ai_skipped.load(Relaxed),
             ai_errors: self.ai_errors.load(Relaxed),
+            voices_latency_ms: self.voices_latency_us.load(Relaxed) as f32 / 1000.0,
             ai_us_max: self.ai_ns_max.swap(0, Relaxed) as f32 / 1000.0,
             ai_us_avg: if ai_blocks == 0 {
                 0.0
@@ -222,5 +232,7 @@ mod tests {
         assert_eq!(snap.engine, EngineKind::DeepFilterLl);
         let chain = crate::dsp::chain::CHAIN_LATENCY_MS;
         assert!((snap.total_latency_ms() - 20.0 - chain).abs() < 1e-3);
+        s.voices_latency_us.store(13_000, Relaxed);
+        assert!((s.snapshot().total_latency_ms() - 33.0 - chain).abs() < 1e-3);
     }
 }
