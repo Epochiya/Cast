@@ -11,7 +11,6 @@ $files = [ordered]@{
     'DNSMOS_sig_bak_ovr.onnx'       = @("$dns/sig_bak_ovr.onnx", 1157965)
     'hush_16k_onnx.tar.gz'          = @("$hush/advanced_dfnet16k_model_best_onnx.tar.gz", 8558968)
     'dpdfnet2_48khz_hr.onnx'        = @("$dpdf/dpdfnet2_48khz_hr.onnx", 10493337)
-    'dpdfnet8_48khz_hr.onnx'        = @("$dpdf/dpdfnet8_48khz_hr.onnx", 14857107)
 }
 foreach ($name in $files.Keys) {
     $url, $expected = $files[$name]

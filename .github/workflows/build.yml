@@ -42,7 +42,7 @@ jobs:
           path: |
             models/*.tar.gz
             models/*.onnx
-          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet-dd6818d
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
       - name: Fetch models
         if: steps.models.outputs.cache-hit != 'true'
         shell: pwsh
@@ -54,7 +54,7 @@ jobs:
           path: |
             models/*.tar.gz
             models/*.onnx
-          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet-dd6818d
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
       # No local Rust toolchain: when Cargo.toml changes, CI resolves the lockfile, uploads it
       # (artifact cargo-lock) and fails at the end until it is committed.
       - name: Resolve lockfile
