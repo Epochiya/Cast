@@ -23,10 +23,15 @@ pub enum EngineKind {
     DeepFilterLl,
     /// DeepFilterNet3 standard model (with lookahead). The default: best quality per CPU.
     DeepFilter,
+    /// DPDFNet-2, 48 kHz (Ceva, Apache-2.0): DeepFilterNet2 + 2 dual-path RNN blocks. Candidate.
+    DpdfNet2,
+    /// DPDFNet-8, 48 kHz: 8 dual-path RNN blocks, ~3x the compute of DPDFNet-2. Candidate.
+    DpdfNet8,
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 4] = [Self::Off, Self::RnNoise, Self::DeepFilterLl, Self::DeepFilter];
+    pub const ALL: [EngineKind; 6] =
+        [Self::Off, Self::RnNoise, Self::DeepFilterLl, Self::DeepFilter, Self::DpdfNet2, Self::DpdfNet8];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -34,6 +39,8 @@ impl EngineKind {
             Self::RnNoise => "rnnoise",
             Self::DeepFilterLl => "dfn3-ll",
             Self::DeepFilter => "dfn3",
+            Self::DpdfNet2 => "dpdfnet2",
+            Self::DpdfNet8 => "dpdfnet8",
         }
     }
 
@@ -45,6 +52,7 @@ impl EngineKind {
             Self::RnNoise => 10.0,
             Self::DeepFilterLl => 10.0,
             Self::DeepFilter => 30.0,
+            Self::DpdfNet2 | Self::DpdfNet8 => crate::dpdfnet::DELAY_SAMPLES as f32 * 1000.0 / SAMPLE_RATE as f32,
         }
     }
 
@@ -53,6 +61,8 @@ impl EngineKind {
         match self {
             Self::DeepFilterLl => Some("DeepFilterNet3_ll_onnx.tar.gz"),
             Self::DeepFilter => Some("DeepFilterNet3_onnx.tar.gz"),
+            Self::DpdfNet2 => Some("dpdfnet2_48khz_hr.onnx"),
+            Self::DpdfNet8 => Some("dpdfnet8_48khz_hr.onnx"),
             _ => None,
         }
     }
@@ -96,6 +106,10 @@ pub(crate) fn build(kind: EngineKind, models: &Path) -> Result<Box<dyn Denoiser>
         EngineKind::DeepFilterLl | EngineKind::DeepFilter => {
             let file = models.join(kind.model_file().unwrap_or_default());
             Box::new(DeepFilter::load(&file)?)
+        }
+        EngineKind::DpdfNet2 | EngineKind::DpdfNet8 => {
+            let file = models.join(kind.model_file().unwrap_or_default());
+            Box::new(crate::dpdfnet::DpdfNet::load(&file)?)
         }
     })
 }
@@ -275,7 +289,7 @@ mod tests {
             println!("CAST_MODELS not set; skipping");
             return;
         };
-        for kind in [EngineKind::DeepFilterLl, EngineKind::DeepFilter] {
+        for kind in [EngineKind::DeepFilterLl, EngineKind::DeepFilter, EngineKind::DpdfNet2, EngineKind::DpdfNet8] {
             println!("{kind}:");
             let (best, rtf) = best_reduction(|| build(kind, Path::new(&dir)).unwrap());
             assert!(best > 6.0, "{kind} removed at most {best:.1} dB of steady noise");
