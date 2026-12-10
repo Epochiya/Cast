@@ -635,6 +635,47 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
     r.tips = tips;
 }
 
+/// Tip shown when Windows processes the mic before Cast does.
+pub const ENHANCEMENTS_TIP: &str = "Windows audio enhancements are on for this mic, so Windows processes your \
+voice before Cast does and the two fight each other. Turn them off: Settings > System > Sound > your mic > \
+Audio enhancements: Off.";
+
+/// Checks that need the live system, not the audio: Windows audio enhancements on the scanned mic
+/// (SPEC section 4). Adds a tip at the top when they are on. Does nothing off Windows.
+pub fn add_system_checks(report: &mut ScanReport, input: Option<&str>) {
+    if enhancements_on(input) {
+        report.tips.insert(0, ENHANCEMENTS_TIP.into());
+    }
+}
+
+#[cfg(windows)]
+fn enhancements_on(input: Option<&str>) -> bool {
+    crate::winaudio::enhancements(input) == crate::winaudio::Enhancements::On
+}
+
+#[cfg(not(windows))]
+fn enhancements_on(_input: Option<&str>) -> bool {
+    false
+}
+
+/// Save tuned settings as the per-mic profile of the scanned mic (keyed by its stable Windows
+/// endpoint id, so `cast run --auto` and the app pick it up whenever that mic is in use).
+/// Returns the mic's name.
+#[cfg(windows)]
+pub fn save_mic_profile(params: &ChainParams, input: Option<&str>) -> crate::Result<String> {
+    let (id, name) = crate::winaudio::find_capture(input).ok_or("couldn't find that mic to save its profile")?;
+    let path = crate::profiles::default_path();
+    let mut store = crate::profiles::ProfileStore::load(&path)?;
+    store.set_mic(&id, &name, *params);
+    store.save(&path)?;
+    Ok(name)
+}
+
+#[cfg(not(windows))]
+pub fn save_mic_profile(_params: &ChainParams, _input: Option<&str>) -> crate::Result<String> {
+    Err("per-mic profiles need Windows".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

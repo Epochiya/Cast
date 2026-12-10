@@ -109,7 +109,8 @@
 
   async function useScan() {
     try {
-      await api.saveMyMic($state.snapshot(report.params));
+      const note = await api.saveMyMic($state.snapshot(report.params), settings.input || null);
+      if (note) error = note;
       await refresh();
       settings.presetId = 'my-mic';
       screen = 'home';

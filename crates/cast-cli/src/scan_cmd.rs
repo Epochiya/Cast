@@ -30,12 +30,23 @@ pub fn run(args: ScanArgs) -> cast_engine::Result<()> {
         None => record(args.input.as_deref())?,
     };
 
-    let report = scan::analyze(&silence, &speech, &args.base);
+    let mut report = scan::analyze(&silence, &speech, &args.base);
+    let live = args.file.is_none();
+    if live {
+        // Only a live scan knows which device it heard; a WAV file could be from anywhere.
+        scan::add_system_checks(&mut report, args.input.as_deref());
+    }
     std::fs::write(&args.save, report.params.to_json())?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_report(&report, &args.save);
+    }
+    if live && report.speech_found {
+        match scan::save_mic_profile(&report.params, args.input.as_deref()) {
+            Ok(name) => println!("Also saved as the profile for \"{name}\" (used by `cast run --auto`)."),
+            Err(e) => println!("(Not saved as a per-mic profile: {e})"),
+        }
     }
     Ok(())
 }

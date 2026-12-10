@@ -13,7 +13,7 @@ export const start = (opts) =>
   });
 export const stop = () => invoke('stop');
 export const setParams = (params) => invoke('set_params', { params });
-export const saveMyMic = (params) => invoke('save_my_mic', { params });
+export const saveMyMic = (params, input) => invoke('save_my_mic', { params, input: input ?? null });
 export const scanInfo = () => invoke('scan_info');
 export const scan = (input, base) => invoke('scan', { input: input ?? null, base });
 
