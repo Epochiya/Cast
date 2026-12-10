@@ -95,7 +95,7 @@ $js = @($ui.dependencies.PSObject.Properties.Name) + 'svelte'
 $svelte = Get-Content ui/node_modules/svelte/package.json -Raw | ConvertFrom-Json
 if ($svelte.dependencies) { $js += $svelte.dependencies.PSObject.Properties.Name }
 Rule
-Add 'JAVASCRIPT IN THE APP UI (bundled into Cast.exe)'
+Add 'JAVASCRIPT IN THE APP UI (bundled into CastApp.exe)'
 Rule
 foreach ($name in $js | Sort-Object -Unique) {
     $dir = "ui/node_modules/$name"
