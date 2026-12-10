@@ -15,6 +15,7 @@ pub mod metrics;
 mod monitor;
 pub mod offline;
 pub mod profiles;
+pub mod preview;
 mod processor;
 pub mod scan;
 mod stats;

@@ -2,6 +2,7 @@ mod bench;
 mod doctor;
 mod devices_cmd;
 mod profiles_cmd;
+mod preview_cmd;
 mod scan_cmd;
 mod wav;
 
@@ -41,6 +42,8 @@ enum Command {
     Devices(devices_cmd::DevicesArgs),
     /// Per-app presets and per-mic profiles used by `cast run --auto`; no arguments lists them.
     Profiles(profiles_cmd::ProfilesArgs),
+    /// Mic Scan A/B in a terminal: play a WAV raw, Enter flips to processed at the same spot.
+    Preview(preview_cmd::PreviewArgs),
     /// List the built-in presets, or print one as JSON to start your own:
     /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
     Presets {
@@ -182,6 +185,7 @@ fn main() -> ExitCode {
         Command::Doctor { models } => doctor::run(models.unwrap_or_else(default_models_dir)),
         Command::Devices(args) => devices_cmd::run(args),
         Command::Profiles(args) => profiles_cmd::run(args),
+        Command::Preview(args) => preview_cmd::run(args),
         Command::Presets { name } => presets(name),
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto, monitor, monitor_db } => {
             let monitor = monitor.map(|device| MonitorConfig { device, level_db: monitor_db });
