@@ -44,6 +44,11 @@
   let monitorError = $state('');
   let report = $state(null);
   let scanInfo = $state(null);
+  let autoActive = $state(null); // last `auto-switch` payload while running
+  let inputGone = $state(null); // name of the unplugged mic
+  // Set when the engine side (tray, hotkey, auto presets) changed the preset: the UI follows it
+  // without sending the settings back, which would count as a manual pick and pause auto presets.
+  let followingEngine = false;
 
   // Meter history: plain typed arrays, drawn by canvas every frame (not reactive state).
   const history = {
@@ -71,7 +76,13 @@
 
   // Live knob changes while running.
   $effect(() => {
-    if (running && params) api.setParams($state.snapshot(params)).catch((e) => (error = String(e)));
+    const p = params;
+    const on = running;
+    if (followingEngine) {
+      followingEngine = false;
+      return;
+    }
+    if (on && p) api.setParams($state.snapshot(p)).catch((e) => (error = String(e)));
   });
 
   // Keep the headphone monitor in step with Settings while Cast is on.
@@ -116,6 +127,8 @@
     if (running && !s.running) {
       info = null;
       stats = null;
+      autoActive = null;
+      inputGone = null;
       history.in.fill(-60);
       history.out.fill(-60);
     }
@@ -123,6 +136,7 @@
     muted = s.muted;
     pttKey = s.push_to_talk ?? null;
     if (s.preset && s.preset !== settings.presetId && allPresets.some((p) => p.id === s.preset)) {
+      followingEngine = s.running;
       settings.presetId = s.preset;
     }
   }
@@ -148,6 +162,9 @@
       }),
       api.on('app-status', applyStatus),
       api.on('engine-error', (e) => (error = String(e))),
+      api.on('auto-switch', (a) => (autoActive = a)),
+      api.on('input-gone', (i) => (inputGone = i.name)),
+      api.on('input-back', () => (inputGone = null)),
     ];
     return () => offs.forEach((off) => off());
   });
@@ -161,6 +178,8 @@
         running = false;
         info = null;
         stats = null;
+        autoActive = null;
+        inputGone = null;
         history.in.fill(-60);
         history.out.fill(-60);
       } else if (params) {
@@ -216,6 +235,8 @@
       {info}
       {stats}
       {error}
+      {autoActive}
+      {inputGone}
       {history}
       onToggle={toggle}
       onMute={toggleMute}
@@ -225,7 +246,7 @@
   {:else if screen === 'chain'}
     <Chain {params} onEdit={editChain} />
   {:else if screen === 'settings'}
-    <Settings bind:settings {devices} {running} {monitorError} />
+    <Settings bind:settings {devices} {running} {monitorError} presets={presetList} />
   {:else if screen === 'scan'}
     <Scan
       info={scanInfo}
