@@ -6,6 +6,7 @@ mod host;
 mod hotkeys;
 mod tray;
 mod preview_host;
+mod updates;
 
 use tauri::Manager;
 
@@ -41,6 +42,9 @@ fn main() {
             auto::set_auto,
             preview_host::preview_play,
             preview_host::preview_stop,
+            updates::check_for_update,
+            updates::get_update_setting,
+            updates::set_update_setting,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cast")
