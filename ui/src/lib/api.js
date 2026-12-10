@@ -10,8 +10,10 @@ export const start = (opts) =>
     output: opts.output ?? null,
     engine: opts.engine,
     params: opts.params,
+    buffer: opts.buffer ?? null,
   });
 export const stop = () => invoke('stop');
+export const setMonitor = (device, levelDb) => invoke('set_monitor', { device: device ?? null, levelDb });
 export const setParams = (params) => invoke('set_params', { params });
 export const saveMyMic = (params, input) => invoke('save_my_mic', { params, input: input ?? null });
 export const scanInfo = () => invoke('scan_info');

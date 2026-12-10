@@ -24,6 +24,7 @@ fn main() {
             host::start,
             host::stop,
             host::set_params,
+            host::set_monitor,
             host::presets,
             host::save_my_mic,
             host::scan_info,

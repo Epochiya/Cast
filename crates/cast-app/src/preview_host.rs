@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, State};
 
 enum PCmd {
     /// A new scan: its speech and the settings it produced. Drops any previous A/B pair.
-    SetClip(Vec<f32>, ChainParams),
+    SetClip(Vec<f32>, Box<ChainParams>),
     Play { processed: bool },
     Stop,
 }
@@ -53,7 +53,7 @@ impl Preview {
 
     /// Called by the scan when it finishes.
     pub fn set_clip(&self, speech: Vec<f32>, params: ChainParams) {
-        let _ = self.send(PCmd::SetClip(speech, params));
+        let _ = self.send(PCmd::SetClip(speech, Box::new(params)));
     }
 }
 
@@ -80,6 +80,7 @@ fn preview_thread(app: AppHandle, rx: Receiver<PCmd>, models: PathBuf) {
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(PCmd::SetClip(audio, params)) => {
+                let params = *params;
                 player = None;
                 pair = None;
                 clip = Some((audio, params));

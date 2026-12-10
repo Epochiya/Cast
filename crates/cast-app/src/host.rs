@@ -9,7 +9,9 @@ use std::thread;
 use std::time::Duration;
 
 use cast_engine::scan::{self, ScanReport, SCAN_SCRIPT, SILENCE_SECS, SPEECH_SECS};
-use cast_engine::{find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, StatsSnapshot, PRESET_NAMES};
+use cast_engine::{
+    find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, MonitorConfig, StatsSnapshot, PRESET_NAMES,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -19,6 +21,8 @@ pub(crate) enum Cmd {
     Params(ChainParams),
     /// Mute or unmute the running engine (tray, hotkeys, push-to-talk: tray.rs).
     Mute(bool),
+    /// Headphone monitor: (device name part, level dB) or None to turn it off.
+    Monitor(Option<(String, f32)>, Sender<Result<(), String>>),
 }
 
 /// Shared with every command through Tauri's state.
@@ -136,6 +140,15 @@ fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
                     e.set_params(&p);
                 }
             }
+            Ok(Cmd::Monitor(m, reply)) => {
+                let result = match &engine {
+                    None => Err("Turn Cast on first.".to_string()),
+                    Some(e) => e
+                        .set_monitor(m.map(|(device, level_db)| MonitorConfig { device, level_db }))
+                        .map_err(|err| err.to_string()),
+                };
+                let _ = reply.send(result);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -207,8 +220,11 @@ pub fn start(
     output: Option<String>,
     engine: String,
     params: ChainParams,
+    buffer: Option<u32>,
 ) -> Result<EngineInfo, String> {
     let kind: EngineKind = engine.parse()?;
+    // Queue before the output (Settings > Latency). 20 ms measured safe on the dev PC; 10 ms gave a dropout.
+    let buffer_ms = buffer.unwrap_or(20).clamp(10, 60);
     let output = match output {
         Some(o) => Some(o),
         None => Some(find_virtual_output().ok_or(
@@ -216,7 +232,7 @@ pub fn start(
              below to test with headphones.",
         )?),
     };
-    let config = EngineConfig { input, output, buffer_ms: 20, engine: kind, models: models_dir() };
+    let config = EngineConfig { input, output, buffer_ms, engine: kind, models: models_dir() };
     crate::tray::starting(&app, &config, &params);
     let (reply_tx, reply_rx) = mpsc::channel();
     host.send(Cmd::Start { config, params, reply: reply_tx })?;
@@ -232,6 +248,15 @@ pub fn stop(host: State<'_, Host>) -> Result<(), String> {
 pub fn set_params(app: AppHandle, host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
     crate::tray::params_changed(&app, &params);
     host.send(Cmd::Params(params))
+}
+
+/// Hear yourself processed on `device` (e.g. headphones) at `level_db` relative to the output;
+/// `device: None` turns the monitor off. Needs Cast to be on.
+#[tauri::command]
+pub fn set_monitor(host: State<'_, Host>, device: Option<String>, level_db: f32) -> Result<(), String> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+    host.send(Cmd::Monitor(device.map(|d| (d, level_db)), reply_tx))?;
+    reply_rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "the monitor did not respond".to_string())?
 }
 
 #[derive(Serialize)]
