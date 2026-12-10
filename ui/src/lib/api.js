@@ -14,11 +14,6 @@ export const start = (opts) =>
   });
 export const stop = () => invoke('stop');
 export const setMonitor = (device, levelDb) => invoke('set_monitor', { device: device ?? null, levelDb });
-// Tray, mute and hotkeys (crates/cast-app/src/tray.rs, hotkeys.rs).
-export const appStatus = () => invoke('app_status');
-export const setMuted = (muted) => invoke('set_muted', { muted });
-export const getHotkeys = () => invoke('get_hotkeys');
-export const setHotkeys = (hotkeys, muteOverlay) => invoke('set_hotkeys', { hotkeys, muteOverlay });
 export const setParams = (params) => invoke('set_params', { params });
 export const saveMyMic = (params, input) => invoke('save_my_mic', { params, input: input ?? null });
 export const scanInfo = () => invoke('scan_info');
