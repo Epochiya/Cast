@@ -8,6 +8,7 @@ mod ai;
 pub mod capture;
 mod denoise;
 mod devices;
+mod dpdfnet;
 pub mod dnsmos;
 pub mod dsp;
 mod engine;
