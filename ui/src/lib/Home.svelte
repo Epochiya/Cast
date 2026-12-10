@@ -12,6 +12,8 @@
     info,
     stats,
     error,
+    autoActive,
+    inputGone,
     history,
     onToggle,
     onMute,
@@ -23,6 +25,7 @@
     { id: 'dfn3', label: 'Best quality', hint: 'DeepFilterNet 3 · 30 ms' },
     { id: 'dfn3-ll', label: 'Low latency', hint: 'DeepFilterNet 3 LL · 10 ms, more CPU' },
     { id: 'rnnoise', label: 'Lightest', hint: 'RNNoise · 10 ms' },
+    { id: 'dpdfnet2', label: 'Studio (experimental)', hint: 'DPDFNet-2 · 50 ms delay, highest CPU' },
     { id: 'off', label: 'Off', hint: 'No noise removal' },
   ];
   const INTENSITIES = [
@@ -95,6 +98,21 @@
       <div><span class="label">Auto gain</span><span class="num">{stats ? `${stats.agc_db >= 0 ? '+' : ''}${stats.agc_db.toFixed(1)}` : '–'} dB</span></div>
     </div>
 
+    {#if running && autoActive}
+      <div class="auto" title={autoActive.reason}>
+        <span class="label">Auto</span>
+        <span>{autoActive.label}</span>
+        <small>{autoActive.reason}</small>
+      </div>
+      {#if autoActive.warning}
+        <div class="banner warn">{autoActive.warning}</div>
+      {/if}
+    {/if}
+    {#if running && inputGone}
+      <div class="banner" role="alert">
+        {inputGone} was unplugged. Plug it back in, or turn Cast off and pick another microphone.
+      </div>
+    {/if}
     {#if error}
       <div class="banner" role="alert">{error}</div>
     {/if}
@@ -316,6 +334,23 @@
   }
   .scan {
     width: 100%;
+  }
+  .auto {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    min-width: 0;
+  }
+  .auto small {
+    color: var(--muted);
+    font-size: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .headline.muted {
     color: var(--danger);
