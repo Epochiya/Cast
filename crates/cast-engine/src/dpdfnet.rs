@@ -20,9 +20,10 @@ use crate::{Result, BLOCK_SIZE};
 const WIN: usize = 2 * BLOCK_SIZE;
 const BINS: usize = WIN / 2 + 1;
 
-/// Delay the model adds at 48 kHz, in samples: the STFT's one hop plus the model's own
-/// look-ahead. Measured with `cast bench` (cross-correlation); see `EngineKind::algorithmic_latency_ms`.
-pub(crate) const DELAY_SAMPLES: usize = 3 * BLOCK_SIZE;
+/// Delay the model adds at 48 kHz, in samples: 50 ms, measured with `cast bench`
+/// (cross-correlation, 2026-12-10): the STFT's 10 ms hop plus 40 ms inside the model.
+/// The max-reduction blend delays the dry signal by the same amount.
+pub(crate) const DELAY_SAMPLES: usize = 5 * BLOCK_SIZE;
 
 pub struct DpdfNet {
     model: TypedRunnableModel<TypedModel>,
