@@ -41,18 +41,21 @@ after 3 late blocks in a row Cast switches to RNNoise.
 
 ## Try it
 
-1. Install [VB-CABLE](https://vb-audio.com/Cable/) and reboot. (Cast's own virtual mic driver comes later.)
+1. Install [VB-CABLE](https://vb-audio.com/Cable/) and reboot; see [docs/VBCABLE.md](docs/VBCABLE.md). (Cast's own virtual mic driver comes later: [docs/DRIVER.md](docs/DRIVER.md).)
 2. Download `cast.exe` from the latest successful [build run](../../actions/workflows/build.yml) (artifact `cast-windows-x64`) and unzip it into `dist\`.
-3. In a terminal:
+3. Check the setup: `cast doctor` checks VB-CABLE, 48 kHz on both cable ends, your mic, the model files and CPU headroom,
+   and prints a one-line fix for anything wrong (exit code 1 if something fails).
+4. In a terminal:
 
 ```powershell
+.\dist\cast.exe doctor
 .\dist\cast.exe list
 .\dist\cast.exe run --input "Fantech"            # Enter stops it
 .\dist\cast.exe run --input "Fantech" --seconds 30
 .\dist\cast.exe run --input "Fantech" --engine rnnoise
 ```
 
-4. In Discord/OBS, pick **CABLE Output** as the microphone.
+5. In Discord/OBS, pick **CABLE Output** as the microphone ([how](docs/VBCABLE.md#pick-it-in-your-apps)).
 
 Without VB-CABLE you can test into headphones with `--output "Headphones"` (not speakers: feedback).
 If a device says `[no 48 kHz]`, set it to 48000 Hz in Windows Sound settings > device Properties > Advanced.

@@ -246,10 +246,15 @@ pub fn presets() -> Vec<PresetDto> {
     out
 }
 
+/// Save scanned settings as "My mic", and as that mic's per-mic profile. Returns a note for the
+/// UI when the profile part didn't work (the preset itself is still saved).
 #[tauri::command]
-pub fn save_my_mic(params: ChainParams) -> Result<(), String> {
+pub fn save_my_mic(params: ChainParams, input: Option<String>) -> Result<Option<String>, String> {
     let path = my_mic_path()?;
-    std::fs::write(&path, params.to_json()).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&path, params.to_json()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(scan::save_mic_profile(&params, input.as_deref())
+        .err()
+        .map(|e| format!("Saved as My mic, but not as this mic's profile: {e}")))
 }
 
 #[derive(Serialize)]
@@ -295,7 +300,8 @@ pub fn scan(app: AppHandle, input: Option<String>, base: ChainParams) {
         let done = match result {
             Ok((audio, _)) => {
                 let cut = ((SILENCE_SECS * 48_000.0) as usize).min(audio.len());
-                let report = scan::analyze(&audio[..cut], &audio[cut..], &base);
+                let mut report = scan::analyze(&audio[..cut], &audio[cut..], &base);
+                scan::add_system_checks(&mut report, input.as_deref());
                 ScanDone { report: Some(report), error: None }
             }
             Err(e) => ScanDone { report: None, error: Some(e.to_string()) },
