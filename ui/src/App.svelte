@@ -1,18 +1,32 @@
 <script>
   import { onMount } from 'svelte';
   import * as api from './lib/api.js';
+  import TopBar from './lib/TopBar.svelte';
   import Home from './lib/Home.svelte';
+  import Chain from './lib/Chain.svelte';
+  import Settings from './lib/Settings.svelte';
   import Scan from './lib/Scan.svelte';
   import Results from './lib/Results.svelte';
 
-  const DEFAULTS = { input: '', output: '', engine: 'dfn3', presetId: 'podcast', intensity: 'balanced', voices: false };
+  const DEFAULTS = {
+    input: '',
+    output: '',
+    engine: 'dfn3',
+    presetId: 'podcast',
+    intensity: 'balanced',
+    voices: false,
+    buffer: 20,
+    monitor: { enabled: false, device: '', level_db: -6 },
+    custom: null, // the "Custom" preset, made by editing the Chain screen
+  };
   const HISTORY = 240; // ~8 s of meter history at 30 updates/s
 
   function loadSettings() {
     try {
-      return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('cast.settings') ?? '{}') };
+      const saved = JSON.parse(localStorage.getItem('cast.settings') ?? '{}');
+      return { ...DEFAULTS, ...saved, monitor: { ...DEFAULTS.monitor, ...(saved.monitor ?? {}) } };
     } catch {
-      return { ...DEFAULTS };
+      return structuredClone(DEFAULTS);
     }
   }
 
@@ -25,6 +39,7 @@
   let info = $state(null);
   let stats = $state(null);
   let error = $state('');
+  let monitorError = $state('');
   let report = $state(null);
   let scanInfo = $state(null);
 
@@ -35,8 +50,12 @@
     pos: 0,
   };
 
+  let allPresets = $derived(
+    settings.custom ? [{ id: 'custom', label: 'Custom', params: settings.custom }, ...presetList] : presetList,
+  );
+
   let params = $derived.by(() => {
-    const p = presetList.find((x) => x.id === settings.presetId) ?? presetList.find((x) => x.id === 'podcast');
+    const p = allPresets.find((x) => x.id === settings.presetId) ?? allPresets.find((x) => x.id === 'podcast');
     return p ? { ...p.params, intensity: settings.intensity, voices: { enabled: settings.voices } } : null;
   });
 
@@ -52,6 +71,34 @@
   $effect(() => {
     if (running && params) api.setParams($state.snapshot(params)).catch((e) => (error = String(e)));
   });
+
+  // Keep the headphone monitor in step with Settings while Cast is on.
+  $effect(() => {
+    const m = settings.monitor;
+    const want = running && m.enabled && m.device ? m.device : null;
+    const level = Number(m.level_db);
+    if (!running) return;
+    api
+      .setMonitor(want, level)
+      .then(() => (monitorError = ''))
+      .catch((e) => (monitorError = String(e)));
+  });
+
+  /** A Chain edit: switch to "Custom" (starting from what is playing now) and set one knob. */
+  function editChain(path, value) {
+    if (path === 'voices.enabled') {
+      settings.voices = value;
+      return;
+    }
+    if (settings.presetId !== 'custom' || !settings.custom) {
+      settings.custom = $state.snapshot(params);
+      settings.presetId = 'custom';
+    }
+    const keys = path.split('.');
+    let o = settings.custom;
+    for (const k of keys.slice(0, -1)) o = o[k];
+    o[keys.at(-1)] = value;
+  }
 
   async function refresh() {
     try {
@@ -90,6 +137,7 @@
           output: settings.output || null,
           engine: settings.engine,
           params: $state.snapshot(params),
+          buffer: settings.buffer,
         });
         running = true;
       }
@@ -121,11 +169,14 @@
 </script>
 
 <main>
+  {#if screen === 'home' || screen === 'chain' || screen === 'settings'}
+    <TopBar {screen} onNav={(s) => (screen = s)} {running} {stats} />
+  {/if}
   {#if screen === 'home'}
     <Home
       bind:settings
       {devices}
-      presets={presetList}
+      presets={allPresets}
       {running}
       {busy}
       {info}
@@ -136,6 +187,10 @@
       onScan={startScan}
       onRefresh={refresh}
     />
+  {:else if screen === 'chain'}
+    <Chain {params} onEdit={editChain} />
+  {:else if screen === 'settings'}
+    <Settings bind:settings {devices} {running} {monitorError} />
   {:else if screen === 'scan'}
     <Scan
       info={scanInfo}

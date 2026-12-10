@@ -47,7 +47,7 @@ pub enum Level {
 
 #[derive(Debug, Clone)]
 pub struct Check {
-    /// Which area the check is about ("cable", "mic", ...); the tests look checks up by it.
+    /// Which area the check is about ("cable", "mic", ...); the tests group checks by it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub topic: &'static str,
     pub level: Level,
