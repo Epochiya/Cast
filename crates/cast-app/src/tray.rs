@@ -372,7 +372,7 @@ fn icon(kind: IconKind) -> Image<'static> {
 
 /// On: the icon as drawn. Muted: its teal turned red. Off: grey, a bit dimmer.
 fn recolor(rgba: &mut [u8], kind: IconKind) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let (r, g, b) = (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
         match kind {
             IconKind::On => {}
