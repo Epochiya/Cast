@@ -64,14 +64,19 @@ impl Vad {
 
     /// Feed one block's level; true while there's voice (including the hangover).
     pub fn update_db(&mut self, db: f32) -> bool {
-        if !self.started {
-            self.floor_db = db;
-            self.started = true;
-        }
-        if db < self.floor_db {
-            self.floor_db = db;
-        } else {
-            self.floor_db += FLOOR_RISE_DB_PER_BLOCK.min(db - self.floor_db);
+        // Digital silence (a stream starting with zeros, a muted mic) says nothing about the room: it
+        // must not pull the floor down, or the slow rise would call everything voice for half a minute
+        // (the real Fantech clip starts with zeros and did exactly that).
+        if db >= VAD_MIN_DB {
+            if !self.started {
+                self.floor_db = db;
+                self.started = true;
+            }
+            if db < self.floor_db {
+                self.floor_db = db;
+            } else {
+                self.floor_db += FLOOR_RISE_DB_PER_BLOCK.min(db - self.floor_db);
+            }
         }
         let loud = db > self.floor_db + VAD_THRESHOLD_DB && db > VAD_MIN_DB;
         if loud {
@@ -289,7 +294,8 @@ impl FloorTracker {
     pub fn update(&mut self, block: &[f32]) -> EnvState {
         let db = block_db(block);
         let voice = self.vad.update_db(db);
-        if !voice {
+        // A muted mic (digital silence) isn't the room.
+        if !voice && db >= VAD_MIN_DB {
             self.estimate = Some(match self.estimate {
                 None => db,
                 Some(e) => e + (db - e) * FLOOR_EMA,
@@ -398,6 +404,27 @@ pub(crate) mod tests {
         let mut vad = Vad::new();
         assert!(!vad.update(&[0.0; BLOCK_SIZE]));
         assert!(!vad.update(&[1e-6; BLOCK_SIZE]));
+    }
+
+    #[test]
+    fn leading_zeros_do_not_drag_the_floor_down() {
+        // Like the real Fantech clip: the stream starts with exact zeros, then a -55 dB room.
+        let mut seed = 13;
+        let mut vad = Vad::new();
+        for _ in 0..20 {
+            vad.update(&[0.0; BLOCK_SIZE]);
+        }
+        let room: Vec<bool> = blocks(&noise(&mut seed, -55.0, 2 * 48_000)).map(|b| vad.update(&b)).collect();
+        assert!(room.iter().all(|v| !v), "the room right after the zeros is not voice");
+        assert!((vad.floor_db() + 55.0).abs() < 2.0, "floor {}", vad.floor_db());
+
+        let mut t = FloorTracker::new();
+        t.set_preset_floor(Some(-55.0));
+        for _ in 0..500 {
+            t.update(&[0.0; BLOCK_SIZE]);
+        }
+        let s = feed(&mut t, &mut seed, -55.0, 2.0);
+        assert!((s.last().unwrap().floor_db.unwrap() + 55.0).abs() < 1.5, "muted stretch ignored");
     }
 
     /// A stand-in for a model with `delay` blocks of latency: outputs its input `delay` blocks late.
