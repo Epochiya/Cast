@@ -94,6 +94,39 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p cast-cli -p cast-app
 
+      # --- Code signing (optional) ---
+      # Signs only if signing secrets exist; with none, mode is "none" and every signing call is a
+      # no-op, so the release is built unsigned exactly as before. Secret names and how to get them:
+      # docs/SIGNING.md. Secrets are passed only to the steps that sign, never to the whole job.
+      - name: Signing setup
+        id: signing
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_CLIENT_VERSION: ${{ vars.ARTIFACT_SIGNING_CLIENT_VERSION }}
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
+        run: ./.github/release/sign-setup.ps1
+      - name: Sign exes
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        env:
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: ./.github/release/sign.ps1 target/release/cast.exe target/release/cast-app.exe
+
       # --- Package ---
       # Windows file names ignore case, so the app ships as CastApp.exe next to the CLI's cast.exe.
       - name: Assemble zip
@@ -120,12 +153,27 @@ jobs:
       # exist, so in tauri.conf.json they would break every plain `cargo build`.
       - name: Build installer
         shell: pwsh
+        env:
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force crates/cast-app/binaries | Out-Null
           # Tauri's sidecar naming: installed next to the app as cast.exe.
           Copy-Item target/release/cast.exe crates/cast-app/binaries/cast-x86_64-pc-windows-msvc.exe
           $conf = Get-Content crates/cast-app/tauri.installer.conf.json -Raw | ConvertFrom-Json -AsHashtable
           $conf.bundle.resources['../../out/pkg/THIRD-PARTY-NOTICES.txt'] = 'THIRD-PARTY-NOTICES.txt'
+          if ($env:CAST_SIGN_MODE -and $env:CAST_SIGN_MODE -ne 'none') {
+            # Tauri runs this for each file it signs (the rebuilt CastApp.exe, the sidecar, the
+            # installer); %1 is the file.
+            $conf.bundle.windows.signCommand = @{
+              cmd  = 'pwsh'
+              args = @('-NoProfile', '-File', "$env:GITHUB_WORKSPACE/.github/release/sign.ps1", '%1')
+            }
+          }
           $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 out/tauri.installer.json
           Push-Location crates/cast-app
           ../../ui/node_modules/.bin/tauri.cmd build --ci --bundles nsis --config ../../out/tauri.installer.json -- --locked
@@ -134,8 +182,16 @@ jobs:
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $setup) { Write-Error 'no installer produced'; exit 1 }
           Copy-Item $setup.FullName "out/${{ steps.version.outputs.setup }}"
+          # Sign the installer here too, in case the bundler left it unsigned (no-op when unsigned).
+          ./.github/release/sign.ps1 "out/${{ steps.version.outputs.setup }}"
+          if ($LASTEXITCODE) { exit 1 }
           Write-Host "Installer contents (7-Zip):"
           7z l "out/${{ steps.version.outputs.setup }}"
+          Write-Host "Signatures (signing mode: $(if ($env:CAST_SIGN_MODE) { $env:CAST_SIGN_MODE } else { 'none' })):"
+          foreach ($f in 'out/pkg/CastApp.exe', 'out/pkg/cast.exe', "out/${{ steps.version.outputs.setup }}") {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "  $f : $($s.Status) $($s.SignerCertificate.Subject)"
+          }
       - name: Checksums
         shell: pwsh
         run: |
@@ -170,12 +226,17 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
             exit 0
           }
+          $signNote = if ($env:CAST_SIGN_MODE -and $env:CAST_SIGN_MODE -ne 'none') {
+            'The installer and exes are code-signed. A new certificate still needs some downloads before Windows SmartScreen stops warning; if it does, choose More info > Run anyway.'
+          } else {
+            'It is not code-signed yet, so Windows SmartScreen warns: choose More info > Run anyway.'
+          }
           @"
           Cast $version for Windows 10/11 x64. Built from ${{ github.sha }}.
 
           **Before you run it:** install VB-CABLE (https://vb-cable.com, donationware by VB-Audio) and restart. ``docs/VBCABLE.md`` explains it.
 
-          - **Installer** (``*-setup.exe``): installs for your user only (no admin), with a Start-menu entry "Cast". It is not code-signed yet, so Windows SmartScreen warns: choose More info > Run anyway.
+          - **Installer** (``*-setup.exe``): installs for your user only (no admin), with a Start-menu entry "Cast". $signNote
           - **Zip:** unzip anywhere, keeping ``models\`` next to the exes.
 
           Then run ``cast.exe doctor`` in a terminal to check the setup, start Cast, and in Discord/OBS pick **CABLE Output** as the microphone.
