@@ -5,6 +5,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: [claude/nsis-installer] # TEMPORARY: test run before the file is on main
   workflow_dispatch:
 
 permissions:
