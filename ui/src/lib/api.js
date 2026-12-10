@@ -26,13 +26,6 @@ export const scan = (input, base) => invoke('scan', { input: input ?? null, base
 export const previewPlay = (processed) => invoke('preview_play', { processed });
 export const previewStop = () => invoke('preview_stop');
 
-// Tray and hotkeys (crates/cast-app/src/tray.rs, hotkeys.rs). Events: app-status, engine-error.
-export const appStatus = () => invoke('app_status');
-export const setMuted = (muted) => invoke('set_muted', { muted });
-export const getHotkeys = () => invoke('get_hotkeys');
-export const setHotkeys = (hotkeys, muteOverlay) =>
-  invoke('set_hotkeys', { hotkeys, muteOverlay: muteOverlay ?? null });
-
 // Auto presets (crates/cast-app/src/auto.rs). Events: auto-switch, input-gone, input-back.
 export const getProfiles = () => invoke('get_profiles');
 export const setAppRule = (exe, preset) => invoke('set_app_rule', { exe, preset });
