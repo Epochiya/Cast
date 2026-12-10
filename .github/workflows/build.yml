@@ -77,7 +77,8 @@ jobs:
         run: |
           New-Item -ItemType Directory dist/models | Out-Null
           Copy-Item target/release/cast.exe, README.md dist/
-          Copy-Item target/release/cast-app.exe dist/Cast.exe
+          # Not "Cast.exe": Windows file names ignore case, so it would overwrite the CLI's cast.exe.
+          Copy-Item target/release/cast-app.exe dist/CastApp.exe
           Copy-Item models/*.tar.gz, models/*.onnx, models/README.md dist/models/
       - uses: actions/upload-artifact@v5
         with:
