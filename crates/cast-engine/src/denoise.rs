@@ -164,13 +164,24 @@ pub struct DeepFilter {
     enhanced: Array2<f32>,
 }
 
+/// Local-SNR thresholds DeepFilterNet's own `deep-filter` tool runs with (libDF
+/// `enhance_wav.rs`): zero mask below -15 dB, both stages up to 35 dB. `RuntimeParams`'s
+/// defaults (-10 / 30 / 20) zero more frames and skip the DF stage above 20 dB.
+const MIN_DB_THRESH: f32 = -15.0;
+const MAX_DB_ERB_THRESH: f32 = 35.0;
+const MAX_DB_DF_THRESH: f32 = 35.0;
+
+fn runtime_params() -> RuntimeParams {
+    RuntimeParams::default_with_ch(1).with_thresholds(MIN_DB_THRESH, MAX_DB_ERB_THRESH, MAX_DB_DF_THRESH)
+}
+
 impl DeepFilter {
     pub fn load(file: &Path) -> Result<Self> {
         if !file.is_file() {
             return Err(format!("model not found: {} (pass --models <folder>)", file.display()).into());
         }
         let params = DfParams::new(file.to_path_buf())?;
-        let model = DfTract::new(params, &RuntimeParams::default_with_ch(1))?;
+        let model = DfTract::new(params, &runtime_params())?;
         if model.sr != SAMPLE_RATE as usize || model.hop_size != BLOCK_SIZE {
             return Err(format!(
                 "model runs at {} Hz / {} samples per hop; Cast needs {SAMPLE_RATE} / {BLOCK_SIZE}",
