@@ -299,7 +299,8 @@ pub struct HotkeySettings {
 pub fn get_hotkeys(app: AppHandle) -> HotkeySettings {
     let st = app.state::<HotkeyState>();
     let s = lock(&st.settings).clone();
-    HotkeySettings { hotkeys: s.hotkeys, mute_overlay: s.mute_overlay, errors: lock(&st.errors).clone() }
+    let errors = lock(&st.errors).clone();
+    HotkeySettings { hotkeys: s.hotkeys, mute_overlay: s.mute_overlay, errors }
 }
 
 /// Validates, saves to settings.json and re-registers. `mute_overlay` unchanged if omitted.
