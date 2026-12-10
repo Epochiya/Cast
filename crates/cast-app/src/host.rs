@@ -17,10 +17,8 @@ pub(crate) enum Cmd {
     Start { config: EngineConfig, params: ChainParams, reply: Sender<Result<EngineInfo, String>> },
     Stop,
     Params(ChainParams),
-    /// Mute or unmute the running engine (tray, hotkeys, push-to-talk; see tray.rs).
+    /// Mute or unmute the running engine (tray, hotkeys, push-to-talk: tray.rs).
     Mute(bool),
-    /// Start again with the last settings, or defaults if never started (tray / hotkey "Cast on").
-    Resume,
 }
 
 /// Shared with every command through Tauri's state.
@@ -107,88 +105,48 @@ impl From<&StatsSnapshot> for StatsDto {
 
 fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
     let mut engine: Option<Engine> = None;
-    // What the engine last started with, for Resume.
-    let mut last: Option<(EngineConfig, ChainParams)> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(33)) {
             Ok(Cmd::Start { config, params, reply }) => {
-                let result = start_engine(&mut engine, &config, &params);
-                if result.is_ok() {
-                    last = Some((config, params));
-                }
-                let _ = reply.send(result);
-                crate::tray::engine_changed(&app, engine.is_some());
-            }
-            Ok(Cmd::Resume) if engine.is_none() => {
-                let result = last.clone().map_or_else(default_start, Ok).and_then(|(config, params)| {
-                    start_engine(&mut engine, &config, &params)?;
-                    last = Some((config, params));
-                    Ok(())
+                engine = None; // stop the old one before opening the devices again
+                let result = Engine::start(&config, &params).map(|e| {
+                    let info = EngineInfo {
+                        input: e.input_name.clone(),
+                        output: e.output_name.clone(),
+                        input_format: e.input_format.clone(),
+                        output_format: e.output_format.clone(),
+                    };
+                    engine = Some(e);
+                    info
                 });
-                if let Err(e) = result {
-                    let _ = app.emit("engine-error", e);
-                }
+                let _ = reply.send(result.map_err(|e| e.to_string()));
                 crate::tray::engine_changed(&app, engine.is_some());
             }
-            Ok(Cmd::Resume) => {}
             Ok(Cmd::Stop) => {
                 engine = None;
                 crate::tray::engine_changed(&app, false);
-            }
-            Ok(Cmd::Params(p)) => {
-                if let Some((_, lp)) = &mut last {
-                    *lp = p;
-                }
-                if let Some(e) = &engine {
-                    e.set_params(&p);
-                }
             }
             Ok(Cmd::Mute(m)) => {
                 if let Some(e) = &engine {
                     e.set_muted(m);
                 }
             }
+            Ok(Cmd::Params(p)) => {
+                if let Some(e) = &engine {
+                    e.set_params(&p);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if let Some(e) = &engine {
-            let mut dto = StatsDto::from(&e.stats.snapshot());
-            dto.muted = e.is_muted();
-            let _ = app.emit("stats", dto);
+            let _ = app.emit("stats", StatsDto { muted: e.is_muted(), ..StatsDto::from(&e.stats.snapshot()) });
         }
     }
 }
 
-fn start_engine(slot: &mut Option<Engine>, config: &EngineConfig, params: &ChainParams) -> Result<EngineInfo, String> {
-    *slot = None; // stop the old one before opening the devices again
-    let e = Engine::start(config, params).map_err(|e| e.to_string())?;
-    let info = EngineInfo {
-        input: e.input_name.clone(),
-        output: e.output_name.clone(),
-        input_format: e.input_format.clone(),
-        output_format: e.output_format.clone(),
-    };
-    *slot = Some(e);
-    Ok(info)
-}
-
-/// Resume with nothing started yet: default mic, the virtual cable, dfn3, the first preset ("My mic" if
-/// scanned, else Podcast).
-fn default_start() -> Result<(EngineConfig, ChainParams), String> {
-    let output = find_virtual_output().ok_or("No virtual cable found. Open Cast to choose an output.")?;
-    let params = presets().into_iter().next().map(|p| p.params).unwrap_or_default();
-    let config = EngineConfig {
-        input: None,
-        output: Some(output),
-        buffer_ms: 20,
-        engine: EngineKind::DeepFilter,
-        models: models_dir(),
-    };
-    Ok((config, params))
-}
-
 /// `models` next to the running exe (same place as the CLI).
-fn models_dir() -> PathBuf {
+pub(crate) fn models_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("models")))
@@ -259,7 +217,7 @@ pub fn start(
         )?),
     };
     let config = EngineConfig { input, output, buffer_ms: 20, engine: kind, models: models_dir() };
-    crate::tray::params_changed(&app, &params);
+    crate::tray::starting(&app, &config, &params);
     let (reply_tx, reply_rx) = mpsc::channel();
     host.send(Cmd::Start { config, params, reply: reply_tx })?;
     reply_rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "the engine did not start in time".to_string())?

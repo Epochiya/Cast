@@ -9,8 +9,10 @@
 //! Closing the main window destroys its webview (freeing WebView2's memory, SPEC §1) while the
 //! engine keeps running; "Open" builds it again from the config.
 
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 
+use cast_engine::{find_virtual_output, ChainParams, EngineConfig, EngineKind};
 use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -50,6 +52,8 @@ pub struct TrayState {
     applied_mute: Mutex<Option<bool>>,
     /// What the tray last showed, to skip redundant redraws.
     shown: Mutex<Option<StatusDto>>,
+    /// What the UI last started the engine with, for "Cast on" from the tray or a hotkey.
+    last_start: Mutex<Option<(EngineConfig, ChainParams)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -81,7 +85,7 @@ pub fn init(app: &mut App) -> tauri::Result<()> {
                 open_main(tray.app_handle());
             }
         })
-        .build(app)?;
+        .build(app.handle())?;
     Ok(())
 }
 
@@ -123,14 +127,78 @@ pub fn engine_changed(app: &AppHandle, running: bool) {
 }
 
 /// Command hook: the UI applied these settings; note which preset they are, if any.
-pub fn params_changed(app: &AppHandle, params: &cast_engine::ChainParams) {
+pub fn params_changed(app: &AppHandle, params: &ChainParams) {
+    if let Some(st) = app.try_state::<TrayState>() {
+        if let Some((_, last)) = lock(&st.last_start).as_mut() {
+            *last = *params;
+        }
+    }
     let id = host::presets().into_iter().find(|p| p.params == *params).map(|p| p.id);
     update(app, |s| s.preset = id);
 }
 
+/// `start` command hook: remember the settings so the tray can turn Cast back on the same way.
+pub fn starting(app: &AppHandle, config: &EngineConfig, params: &ChainParams) {
+    if let Some(st) = app.try_state::<TrayState>() {
+        *lock(&st.last_start) = Some((config.clone(), *params));
+    }
+    params_changed(app, params);
+}
+
 pub fn toggle_power(app: &AppHandle) {
     let running = app.try_state::<TrayState>().map(|st| lock(&st.status).running).unwrap_or(false);
-    let _ = app.state::<Host>().send(if running { Cmd::Stop } else { Cmd::Resume });
+    if running {
+        let _ = app.state::<Host>().send(Cmd::Stop);
+    } else {
+        resume(app);
+    }
+}
+
+/// Starts the engine with what the UI last used, or defaults if it never started: default mic, the
+/// virtual cable, dfn3, the first preset ("My mic" if scanned, else Podcast). Never blocks the caller
+/// (often the main thread); a failure arrives as an `engine-error` event.
+fn resume(app: &AppHandle) {
+    let last = app.try_state::<TrayState>().and_then(|st| lock(&st.last_start).clone());
+    let start = match last {
+        Some(l) => Ok(l),
+        None => default_start(),
+    };
+    let (config, params) = match start {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = app.emit("engine-error", e);
+            return;
+        }
+    };
+    params_changed(app, &params);
+    let (reply, rx) = mpsc::channel();
+    if let Err(e) = app.state::<Host>().send(Cmd::Start { config, params, reply }) {
+        let _ = app.emit("engine-error", e);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            let _ = app.emit("engine-error", e);
+        }
+        Err(_) => {
+            let _ = app.emit("engine-error", "the engine did not start in time".to_string());
+        }
+    });
+}
+
+fn default_start() -> Result<(EngineConfig, ChainParams), String> {
+    let output = find_virtual_output().ok_or("No virtual cable found. Open Cast to choose an output.")?;
+    let params = host::presets().into_iter().next().map(|p| p.params).unwrap_or_default();
+    let config = EngineConfig {
+        input: None,
+        output: Some(output),
+        buffer_ms: 20,
+        engine: EngineKind::DeepFilter,
+        models: host::models_dir(),
+    };
+    Ok((config, params))
 }
 
 pub fn cycle_preset(app: &AppHandle) {
