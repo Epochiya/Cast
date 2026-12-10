@@ -15,10 +15,12 @@ use cast_engine::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-enum Cmd {
+pub(crate) enum Cmd {
     Start { config: EngineConfig, params: ChainParams, reply: Sender<Result<EngineInfo, String>> },
     Stop,
     Params(ChainParams),
+    /// Mute or unmute the running engine (tray, hotkeys, push-to-talk: tray.rs).
+    Mute(bool),
     /// Headphone monitor: (device name part, level dB) or None to turn it off.
     Monitor(Option<(String, f32)>, Sender<Result<(), String>>),
 }
@@ -51,7 +53,7 @@ impl Host {
         }
     }
 
-    fn send(&self, cmd: Cmd) -> Result<(), String> {
+    pub(crate) fn send(&self, cmd: Cmd) -> Result<(), String> {
         let slot = self.tx.lock().map_err(|_| "engine host lock poisoned".to_string())?;
         let tx = slot.as_ref().ok_or("engine host not running")?;
         tx.send(cmd).map_err(|_| "engine host stopped".to_string())
@@ -81,6 +83,7 @@ struct StatsDto {
     agc_db: f32,
     dropouts: u64,
     late_blocks: u64,
+    muted: bool,
 }
 
 impl From<&StatsSnapshot> for StatsDto {
@@ -99,6 +102,7 @@ impl From<&StatsSnapshot> for StatsDto {
             agc_db: finite(s.agc_gain_db, 0.0),
             dropouts: s.underruns + s.overruns,
             late_blocks: s.ai_misses,
+            muted: false,
         }
     }
 }
@@ -120,8 +124,17 @@ fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
                     info
                 });
                 let _ = reply.send(result.map_err(|e| e.to_string()));
+                crate::tray::engine_changed(&app, engine.is_some());
             }
-            Ok(Cmd::Stop) => engine = None,
+            Ok(Cmd::Stop) => {
+                engine = None;
+                crate::tray::engine_changed(&app, false);
+            }
+            Ok(Cmd::Mute(m)) => {
+                if let Some(e) = &engine {
+                    e.set_muted(m);
+                }
+            }
             Ok(Cmd::Params(p)) => {
                 if let Some(e) = &engine {
                     e.set_params(&p);
@@ -140,7 +153,7 @@ fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if let Some(e) = &engine {
-            let _ = app.emit("stats", StatsDto::from(&e.stats.snapshot()));
+            let _ = app.emit("stats", StatsDto { muted: e.is_muted(), ..StatsDto::from(&e.stats.snapshot()) });
         }
     }
 }
@@ -201,6 +214,7 @@ pub fn list_devices() -> Result<Devices, String> {
 
 #[tauri::command]
 pub fn start(
+    app: AppHandle,
     host: State<'_, Host>,
     input: Option<String>,
     output: Option<String>,
@@ -219,6 +233,7 @@ pub fn start(
         )?),
     };
     let config = EngineConfig { input, output, buffer_ms, engine: kind, models: models_dir() };
+    crate::tray::starting(&app, &config, &params);
     let (reply_tx, reply_rx) = mpsc::channel();
     host.send(Cmd::Start { config, params, reply: reply_tx })?;
     reply_rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "the engine did not start in time".to_string())?
@@ -230,7 +245,8 @@ pub fn stop(host: State<'_, Host>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_params(host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
+pub fn set_params(app: AppHandle, host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
+    crate::tray::params_changed(&app, &params);
     host.send(Cmd::Params(params))
 }
 
@@ -245,9 +261,9 @@ pub fn set_monitor(host: State<'_, Host>, device: Option<String>, level_db: f32)
 
 #[derive(Serialize)]
 pub struct PresetDto {
-    id: String,
-    label: String,
-    params: ChainParams,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) params: ChainParams,
 }
 
 /// Built-in presets, plus "My mic" if a scan has been saved.
