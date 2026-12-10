@@ -35,6 +35,8 @@
   let devices = $state({ inputs: [], outputs: [], virtual_output: null });
   let presetList = $state([]);
   let running = $state(false);
+  let muted = $state(false);
+  let pttKey = $state(null);
   let busy = $state(false);
   let info = $state(null);
   let stats = $state(null);
@@ -108,16 +110,46 @@
     }
   }
 
+  /** The tray and global hotkeys can turn Cast on/off, mute it and change preset: follow them. */
+  function applyStatus(s) {
+    if (!s) return;
+    if (running && !s.running) {
+      info = null;
+      stats = null;
+      history.in.fill(-60);
+      history.out.fill(-60);
+    }
+    running = s.running;
+    muted = s.muted;
+    pttKey = s.push_to_talk ?? null;
+    if (s.preset && s.preset !== settings.presetId && allPresets.some((p) => p.id === s.preset)) {
+      settings.presetId = s.preset;
+    }
+  }
+
+  async function toggleMute() {
+    try {
+      await api.setMuted(!muted);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   onMount(() => {
     refresh();
     api.scanInfo().then((i) => (scanInfo = i));
-    const offStats = api.on('stats', (s) => {
-      stats = s;
-      history.in[history.pos] = s.in_db;
-      history.out[history.pos] = s.out_db;
-      history.pos = (history.pos + 1) % HISTORY;
-    });
-    return offStats;
+    api.appStatus().then(applyStatus).catch(() => {});
+    const offs = [
+      api.on('stats', (s) => {
+        stats = s;
+        history.in[history.pos] = s.in_db;
+        history.out[history.pos] = s.out_db;
+        history.pos = (history.pos + 1) % HISTORY;
+      }),
+      api.on('app-status', applyStatus),
+      api.on('engine-error', (e) => (error = String(e))),
+    ];
+    return () => offs.forEach((off) => off());
   });
 
   async function toggle() {
@@ -178,12 +210,15 @@
       {devices}
       presets={allPresets}
       {running}
+      {muted}
+      {pttKey}
       {busy}
       {info}
       {stats}
       {error}
       {history}
       onToggle={toggle}
+      onMute={toggleMute}
       onScan={startScan}
       onRefresh={refresh}
     />

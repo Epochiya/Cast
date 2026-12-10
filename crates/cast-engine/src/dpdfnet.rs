@@ -127,7 +127,7 @@ impl Denoiser for DpdfNet {
         }
         self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
         let mut spec = Tensor::zero::<f32>(&[1, 1, BINS, 2])?;
-        for (pair, c) in spec.as_slice_mut::<f32>()?.chunks_exact_mut(2).zip(&self.buf) {
+        for (pair, c) in spec.as_slice_mut::<f32>()?.as_chunks_mut::<2>().0.iter_mut().zip(&self.buf) {
             pair[0] = c.re;
             pair[1] = c.im;
         }
@@ -144,7 +144,7 @@ impl Denoiser for DpdfNet {
         }
 
         // Synthesis: Hermitian spectrum, inverse FFT, window, overlap-add.
-        for (k, pair) in enhanced.chunks_exact(2).enumerate() {
+        for (k, pair) in enhanced.as_chunks::<2>().0.iter().enumerate() {
             self.buf[k] = Complex32::new(pair[0], pair[1]);
         }
         self.buf[0].im = 0.0;

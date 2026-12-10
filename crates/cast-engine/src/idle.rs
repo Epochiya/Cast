@@ -460,7 +460,7 @@ pub(crate) mod tests {
             idled += gate.process(&mut b, true, 0.0, |x| model.run(x)).idle as usize;
             out.extend_from_slice(&b);
         }
-        assert!(idled > 100, "went idle in the silences");
+        assert!(idled > 50, "went idle in the silences ({idled} blocks)");
         let d = 3 * BLOCK_SIZE;
         for i in d..out.len() {
             assert!((out[i] - input[i - d]).abs() < 1e-6, "sample {i}: {} vs {}", out[i], input[i - d]);

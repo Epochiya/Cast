@@ -33,6 +33,8 @@ pub struct Status {
     pub mute: MuteState,
     /// Preset id (as `presets` lists it) when the running settings equal one; `None` = custom.
     pub preset: Option<String>,
+    /// The running engine's (mic, output) device names.
+    pub devices: Option<(String, String)>,
 }
 
 /// What the UI gets with the `app-status` event and the `app_status` command.
@@ -119,11 +121,21 @@ pub fn update(app: &AppHandle, f: impl FnOnce(&mut Status)) {
 
 /// Engine thread hook: the engine started (or failed: `false`) or stopped. A started engine is
 /// unmuted, so the current mute is sent again.
-pub fn engine_changed(app: &AppHandle, running: bool) {
+pub fn engine_changed(app: &AppHandle, engine: Option<&cast_engine::Engine>) {
     if let Some(st) = app.try_state::<TrayState>() {
         *lock(&st.applied_mute) = None;
     }
-    update(app, |s| s.running = running);
+    let devices = engine.map(|e| (e.input_name.clone(), e.output_name.clone()));
+    update(app, |s| {
+        s.running = devices.is_some();
+        s.devices = devices;
+    });
+    crate::auto::engine_changed(app);
+}
+
+/// The running engine's (mic, output) device names, or `None` when Cast is off.
+pub fn engine_devices(app: &AppHandle) -> Option<(String, String)> {
+    app.try_state::<TrayState>().and_then(|st| lock(&st.status).devices.clone())
 }
 
 /// Command hook: the UI applied these settings; note which preset they are, if any.
@@ -216,6 +228,7 @@ pub fn cycle_preset(app: &AppHandle) {
 
 fn select_preset(app: &AppHandle, id: &str) {
     if let Some(p) = host::presets().into_iter().find(|p| p.id == id) {
+        crate::auto::manual(app);
         let _ = app.state::<Host>().send(Cmd::Params(p.params));
         update(app, |s| s.preset = Some(p.id));
     }
