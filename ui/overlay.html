@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Cast: muted</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      body { display: flex; align-items: center; justify-content: center; user-select: none; cursor: default; }
+      #pill {
+        display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 999px;
+        background: rgba(20, 21, 26, 0.88); color: #fff; border: 1px solid rgba(239, 68, 68, 0.6);
+        font: 600 14px/1 system-ui, "Segoe UI", sans-serif; letter-spacing: 0.02em; white-space: nowrap;
+      }
+      #dot { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; }
+      #hint { font-weight: 400; opacity: 0.75; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div id="pill"><span id="dot"></span><span>Muted</span><span id="hint"></span></div>
+    <script type="module" src="/src/overlay.js"></script>
+  </body>
+</html>

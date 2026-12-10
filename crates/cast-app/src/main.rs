@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod host;
+mod hotkeys;
+mod tray;
 mod preview_host;
 
 use tauri::Manager;
@@ -12,6 +14,8 @@ fn main() {
         .manage(preview_host::Preview::new())
         .setup(|app| {
             app.state::<host::Host>().attach(app.handle().clone());
+            tray::init(app)?;
+            hotkeys::init(app)?;
             app.state::<preview_host::Preview>().attach(app.handle().clone(), host::models_dir());
             Ok(())
         })
@@ -25,9 +29,14 @@ fn main() {
             host::save_my_mic,
             host::scan_info,
             host::scan,
+            tray::app_status,
+            tray::set_muted,
+            hotkeys::get_hotkeys,
+            hotkeys::set_hotkeys,
             preview_host::preview_play,
             preview_host::preview_stop,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Cast");
+        .build(tauri::generate_context!())
+        .expect("error while building Cast")
+        .run(tray::on_run_event);
 }
