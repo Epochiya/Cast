@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use crate::denoise::{self, Denoiser};
 use crate::dsp::chain::{self, PostChain, PreChain, CHAIN_LATENCY_MS};
+use crate::voices::{self, VoiceFilter};
 use crate::{ChainParams, EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
 pub struct Renderer {
     engine: EngineKind,
     pre: PreChain,
     denoiser: Option<Box<dyn Denoiser>>,
+    voices: Option<VoiceFilter>,
     post: PostChain,
     pub stats: Arc<Stats>,
     ai_time: Duration,
@@ -25,17 +27,27 @@ impl Renderer {
     pub fn new(engine: EngineKind, models: &Path, params: &ChainParams) -> Result<Self> {
         let stats = Arc::new(Stats::default());
         let (pre, post, _control) = chain::build(params, stats.clone());
+        let reduction = params.effective().denoise.max_reduction_db;
         let denoiser = if engine == EngineKind::Off {
             None
         } else {
             let mut d = denoise::build(engine, models)?;
-            d.set_max_reduction(params.effective().denoise.max_reduction_db);
+            d.set_max_reduction(reduction);
             Some(d)
+        };
+        // Runs even with the engine off (Hush is a denoiser too), as live.
+        let voices = if params.voices.enabled {
+            let mut v = voices::load(models)?;
+            v.set_max_reduction(reduction);
+            Some(v)
+        } else {
+            None
         };
         Ok(Self {
             engine,
             pre,
             denoiser,
+            voices,
             post,
             stats,
             ai_time: Duration::ZERO,
@@ -55,14 +67,17 @@ impl Renderer {
             let t = Instant::now();
             self.pre.process(&mut block);
             let mut chain = t.elapsed();
+            let t = Instant::now();
             if let Some(d) = &mut self.denoiser {
                 let raw = block;
-                let t = Instant::now();
                 if d.process(&mut block).is_err() {
                     block = raw;
                 }
-                self.ai_time += t.elapsed();
             }
+            if let Some(v) = &mut self.voices {
+                let _ = v.process(&mut block);
+            }
+            self.ai_time += t.elapsed();
             let t = Instant::now();
             self.post.process(&mut block);
             chain += t.elapsed();
@@ -88,9 +103,11 @@ impl Renderer {
         self.blocks as f64 * BLOCK_SIZE as f64 / SAMPLE_RATE as f64
     }
 
-    /// The delay this pipeline is expected to add (published model figure + chain lookahead).
+    /// The delay this pipeline is expected to add (measured model figure + voice stage + chain
+    /// lookahead).
     pub fn nominal_latency_ms(&self) -> f32 {
-        self.engine.algorithmic_latency_ms() + CHAIN_LATENCY_MS
+        let voices = self.voices.as_ref().map_or(0.0, |v| v.latency_ms());
+        self.engine.algorithmic_latency_ms() + voices + CHAIN_LATENCY_MS
     }
 }
 
@@ -122,5 +139,27 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(r.ai_real_time_factor() > 0.0 && r.ai_real_time_factor() < 1.0);
         assert!(r.nominal_latency_ms() > 10.0);
+    }
+
+    #[test]
+    fn voices_need_their_model_and_add_their_delay() {
+        let mut params = ChainParams::preset("off").unwrap();
+        params.voices.enabled = true;
+        assert!(Renderer::new(EngineKind::Off, Path::new("no-such-folder"), &params).is_err());
+        assert!(Renderer::new(EngineKind::RnNoise, Path::new("no-such-folder"), &params).is_err());
+
+        let Some(dir) = std::env::var_os("CAST_MODELS") else {
+            println!("CAST_MODELS not set; skipping the model part");
+            return;
+        };
+        let mut r = Renderer::new(EngineKind::RnNoise, Path::new(&dir), &params).unwrap();
+        assert!((r.nominal_latency_ms() - (10.0 + 13.0 + CHAIN_LATENCY_MS)).abs() < 1e-3);
+        let input: Vec<f32> = (0..96_000).map(|i| 0.3 * (2.0 * PI * 1000.0 * i as f32 / 48_000.0).sin()).collect();
+        let out = r.process(&input);
+        assert!(out.iter().all(|s| s.is_finite()));
+        assert!(r.ai_real_time_factor() < 1.0);
+        // Engine off: the voice stage alone.
+        let r = Renderer::new(EngineKind::Off, Path::new(&dir), &params).unwrap();
+        assert!((r.nominal_latency_ms() - (13.0 + CHAIN_LATENCY_MS)).abs() < 1e-3);
     }
 }

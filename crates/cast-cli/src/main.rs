@@ -1,6 +1,8 @@
 mod bench;
+mod doctor;
 mod devices_cmd;
 mod profiles_cmd;
+mod preview_cmd;
 mod scan_cmd;
 mod wav;
 
@@ -30,10 +32,18 @@ struct Cli {
 enum Command {
     /// List audio inputs and outputs.
     List,
+    /// Check the setup (VB-CABLE, 48 kHz, mic, model files, CPU) and print a fix for each problem.
+    Doctor {
+        /// Folder with the models (default: "models" next to cast.exe).
+        #[arg(short, long)]
+        models: Option<PathBuf>,
+    },
     /// Developer view: mics with their Windows enhancements state and the apps using them; --watch for changes.
     Devices(devices_cmd::DevicesArgs),
     /// Per-app presets and per-mic profiles used by `cast run --auto`; no arguments lists them.
     Profiles(profiles_cmd::ProfilesArgs),
+    /// Mic Scan A/B in a terminal: play a WAV raw, Enter flips to processed at the same spot.
+    Preview(preview_cmd::PreviewArgs),
     /// List the built-in presets, or print one as JSON to start your own:
     /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
     Presets {
@@ -172,8 +182,10 @@ struct RunArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
+        Command::Doctor { models } => doctor::run(models.unwrap_or_else(default_models_dir)),
         Command::Devices(args) => devices_cmd::run(args),
         Command::Profiles(args) => profiles_cmd::run(args),
+        Command::Preview(args) => preview_cmd::run(args),
         Command::Presets { name } => presets(name),
         Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto, monitor, monitor_db } => {
             let monitor = monitor.map(|device| MonitorConfig { device, level_db: monitor_db });
@@ -223,7 +235,7 @@ fn list() -> cast_engine::Result<()> {
     }
     match find_virtual_output() {
         Some(name) => println!("Cast will send to: {name}"),
-        None => println!("No virtual cable found. Install VB-CABLE, or pass --output to pick an output."),
+        None => println!("No virtual cable found. Install VB-CABLE (`cast doctor` checks the setup), or pass --output."),
     }
     Ok(())
 }
@@ -448,7 +460,7 @@ impl LatencyAverage {
     fn add(&mut self, s: &StatsSnapshot) {
         self.input += s.input_latency_ms;
         self.queue += s.buffered_ms;
-        self.model += s.engine.algorithmic_latency_ms();
+        self.model += s.engine.algorithmic_latency_ms() + s.voices_latency_ms;
         self.output += s.output_latency_ms;
         self.n += 1;
     }
@@ -586,6 +598,15 @@ mod tests {
             panic!()
         };
         assert_eq!((monitor, monitor_db), (None, -6.0), "monitor off by default, -6 dB when on");
+    }
+
+    #[test]
+    fn doctor_flags_parse() {
+        let cli = Cli::try_parse_from(["cast", "doctor"]).unwrap();
+        assert!(matches!(cli.command, Command::Doctor { models: None }));
+        let cli = Cli::try_parse_from(["cast", "doctor", "--models", "m"]).unwrap();
+        let Command::Doctor { models } = cli.command else { panic!() };
+        assert_eq!(models, Some(PathBuf::from("m")));
     }
 
     #[test]

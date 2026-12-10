@@ -15,6 +15,8 @@ pub struct DeviceInfo {
     pub format: String,
     /// Whether the device can run at Cast's internal 48 kHz.
     pub supports_48k: bool,
+    /// The shared-mode sample rate Windows runs the device at, if it could be read.
+    pub sample_rate: Option<u32>,
 }
 
 /// All (inputs, outputs) on the default host (WASAPI on Windows).
@@ -26,16 +28,22 @@ pub fn list_devices() -> Result<(Vec<DeviceInfo>, Vec<DeviceInfo>)> {
     let mut inputs = Vec::new();
     for d in host.input_devices()? {
         let name = d.name().unwrap_or_else(|_| "<unnamed>".into());
-        let format = d.default_input_config().map(|c| describe(&c)).unwrap_or_else(|e| format!("unavailable ({e})"));
+        let config = d.default_input_config();
+        let sample_rate = config.as_ref().ok().map(|c| c.sample_rate().0);
+        let format = config.map(|c| describe(&c)).unwrap_or_else(|e| format!("unavailable ({e})"));
         let supports_48k = pick_config(&d, true).is_ok();
-        inputs.push(DeviceInfo { is_default: default_in.as_deref() == Some(&name), name, format, supports_48k });
+        let is_default = default_in.as_deref() == Some(&name);
+        inputs.push(DeviceInfo { is_default, name, format, supports_48k, sample_rate });
     }
     let mut outputs = Vec::new();
     for d in host.output_devices()? {
         let name = d.name().unwrap_or_else(|_| "<unnamed>".into());
-        let format = d.default_output_config().map(|c| describe(&c)).unwrap_or_else(|e| format!("unavailable ({e})"));
+        let config = d.default_output_config();
+        let sample_rate = config.as_ref().ok().map(|c| c.sample_rate().0);
+        let format = config.map(|c| describe(&c)).unwrap_or_else(|e| format!("unavailable ({e})"));
         let supports_48k = pick_config(&d, false).is_ok();
-        outputs.push(DeviceInfo { is_default: default_out.as_deref() == Some(&name), name, format, supports_48k });
+        let is_default = default_out.as_deref() == Some(&name);
+        outputs.push(DeviceInfo { is_default, name, format, supports_48k, sample_rate });
     }
     Ok((inputs, outputs))
 }

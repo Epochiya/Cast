@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::denoise::{self, Denoiser, EngineKind, RnNoise};
+use crate::voices::{self, VoiceFilter};
 use crate::{Result, Stats, BLOCK_SIZE};
 
 /// Late blocks in a row before falling back from the chosen model to RNNoise.
@@ -34,12 +35,15 @@ pub(crate) struct AiShared {
     pub fallback: AtomicBool,
     /// Most the AI may turn noise down (f32 dB as bits), set from the chain's `denoise` knob.
     pub max_reduction_db: AtomicU32,
+    /// Run other-voices suppression after the denoiser (the chain's `voices` switch).
+    pub voices: AtomicBool,
 }
 
 impl AiShared {
-    fn with_reduction(db: f32) -> Self {
+    fn new(db: f32, voices: bool) -> Self {
         let s = Self::default();
         s.max_reduction_db.store(db.to_bits(), Relaxed);
+        s.voices.store(voices, Relaxed);
         s
     }
 }
@@ -53,6 +57,11 @@ pub(crate) struct AiThread {
 impl AiThread {
     pub(crate) fn set_max_reduction(&self, db: f32) {
         self.shared.max_reduction_db.store(db.to_bits(), Relaxed);
+    }
+
+    /// Switch other-voices suppression. A no-op if its model was not found at start.
+    pub(crate) fn set_voices(&self, on: bool) {
+        self.shared.voices.store(on, Relaxed);
     }
 }
 
@@ -90,15 +99,18 @@ pub(crate) struct AiReceiver {
 }
 
 /// Start the AI thread with `kind`. Models load on that thread; load errors come back here.
+/// The voice model loads whenever its file is there, so `voices` can be switched on later;
+/// a missing file is only an error when `voices` is on from the start.
 pub(crate) fn start(
     kind: EngineKind,
     models: PathBuf,
     max_reduction_db: f32,
+    voices: bool,
     stats: Arc<Stats>,
 ) -> Result<(AiThread, AiSender, AiReceiver)> {
     let (to_ai, ai_rx) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
     let (ai_tx, from_ai) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
-    let shared = Arc::new(AiShared::with_reduction(max_reduction_db));
+    let shared = Arc::new(AiShared::new(max_reduction_db, voices));
     let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<(), String>>();
 
     let thread_shared = shared.clone();
@@ -110,11 +122,19 @@ pub(crate) fn start(
                 return;
             }
         };
+        let voice_filter = match voices::load(&models) {
+            Ok(v) => Some(v),
+            Err(e) if voices => {
+                let _ = ready_tx.send(Err(e.to_string()));
+                return;
+            }
+            Err(_) => None,
+        };
         let fallback: Option<Box<dyn Denoiser>> =
-            if kind == EngineKind::RnNoise { None } else { Some(Box::new(RnNoise::new())) };
+            if can_fallback(kind) { Some(Box::new(RnNoise::new())) } else { None };
         stats.set_engine(kind);
         let _ = ready_tx.send(Ok(()));
-        ai_loop(primary, fallback, ai_rx, ai_tx, &thread_shared, &stats);
+        ai_loop(primary, fallback, voice_filter, ai_rx, ai_tx, &thread_shared, &stats);
     })?;
 
     match ready_rx.recv() {
@@ -124,13 +144,20 @@ pub(crate) fn start(
     }
 
     let sender = AiSender { tx: to_ai, thread: handle.thread().clone() };
-    let receiver = AiReceiver { rx: from_ai, shared: shared.clone(), can_fallback: kind != EngineKind::RnNoise };
+    let receiver = AiReceiver { rx: from_ai, shared: shared.clone(), can_fallback: can_fallback(kind) };
     Ok((AiThread { handle: Some(handle), shared }, sender, receiver))
+}
+
+/// RNNoise is the fallback for the heavier engines. With the engine off the thread only runs
+/// the voice stage, and there is nothing to fall back to.
+fn can_fallback(kind: EngineKind) -> bool {
+    !matches!(kind, EngineKind::RnNoise | EngineKind::Off)
 }
 
 fn ai_loop(
     mut primary: Box<dyn Denoiser>,
     mut fallback: Option<Box<dyn Denoiser>>,
+    mut voice_filter: Option<VoiceFilter>,
     mut rx: Consumer<Block>,
     mut tx: Producer<Block>,
     shared: &AiShared,
@@ -145,8 +172,16 @@ fn ai_loop(
             if let Some(fb) = fallback.as_mut() {
                 fb.set_max_reduction(db);
             }
+            if let Some(v) = voice_filter.as_mut() {
+                v.set_max_reduction(db);
+            }
             applied_reduction = reduction;
         }
+        // On the RNNoise fallback the CPU is already short: skip the voice model too.
+        let falling_back = shared.fallback.load(Relaxed);
+        let voices = voice_filter.as_mut().filter(|_| shared.voices.load(Relaxed) && !falling_back);
+        let extra_us = voices.as_ref().map_or(0, |v| (v.latency_ms() * 1000.0) as u32);
+        stats.voices_latency_us.store(extra_us, Relaxed);
         while rx.slots() > MAX_BACKLOG {
             let _ = rx.pop();
             stats.ai_skipped.fetch_add(1, Relaxed);
@@ -157,7 +192,7 @@ fn ai_loop(
         };
 
         let denoiser = match fallback.as_mut() {
-            Some(fb) if shared.fallback.load(Relaxed) => fb,
+            Some(fb) if falling_back => fb,
             _ => &mut primary,
         };
         let raw = block.data;
@@ -165,6 +200,12 @@ fn ai_loop(
         if denoiser.process(&mut block.data).is_err() {
             block.data = raw;
             stats.ai_errors.fetch_add(1, Relaxed);
+        }
+        if let Some(v) = voices {
+            // Leaves a valid, in-time block even when the model fails.
+            if v.process(&mut block.data).is_err() {
+                stats.ai_errors.fetch_add(1, Relaxed);
+            }
         }
         stats.record_ai_time(t.elapsed());
 

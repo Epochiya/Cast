@@ -4,16 +4,19 @@
 mod host;
 mod hotkeys;
 mod tray;
+mod preview_host;
 
 use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
         .manage(host::Host::new())
+        .manage(preview_host::Preview::new())
         .setup(|app| {
             app.state::<host::Host>().attach(app.handle().clone());
             tray::init(app)?;
             hotkeys::init(app)?;
+            app.state::<preview_host::Preview>().attach(app.handle().clone(), host::models_dir());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -29,6 +32,8 @@ fn main() {
             tray::set_muted,
             hotkeys::get_hotkeys,
             hotkeys::set_hotkeys,
+            preview_host::preview_play,
+            preview_host::preview_stop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cast")

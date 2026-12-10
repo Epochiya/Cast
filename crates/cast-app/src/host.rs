@@ -11,7 +11,7 @@ use std::time::Duration;
 use cast_engine::scan::{self, ScanReport, SCAN_SCRIPT, SILENCE_SECS, SPEECH_SECS};
 use cast_engine::{find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, StatsSnapshot, PRESET_NAMES};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub(crate) enum Cmd {
     Start { config: EngineConfig, params: ChainParams, reply: Sender<Result<EngineInfo, String>> },
@@ -262,10 +262,15 @@ pub fn presets() -> Vec<PresetDto> {
     out
 }
 
+/// Save scanned settings as "My mic", and as that mic's per-mic profile. Returns a note for the
+/// UI when the profile part didn't work (the preset itself is still saved).
 #[tauri::command]
-pub fn save_my_mic(params: ChainParams) -> Result<(), String> {
+pub fn save_my_mic(params: ChainParams, input: Option<String>) -> Result<Option<String>, String> {
     let path = my_mic_path()?;
-    std::fs::write(&path, params.to_json()).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&path, params.to_json()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(scan::save_mic_profile(&params, input.as_deref())
+        .err()
+        .map(|e| format!("Saved as My mic, but not as this mic's profile: {e}")))
 }
 
 #[derive(Serialize)]
@@ -311,7 +316,12 @@ pub fn scan(app: AppHandle, input: Option<String>, base: ChainParams) {
         let done = match result {
             Ok((audio, _)) => {
                 let cut = ((SILENCE_SECS * 48_000.0) as usize).min(audio.len());
-                let report = scan::analyze(&audio[..cut], &audio[cut..], &base);
+                let mut report = scan::analyze(&audio[..cut], &audio[cut..], &base);
+                scan::add_system_checks(&mut report, input.as_deref());
+                // Keep the speech for the A/B preview on the Results screen.
+                if report.speech_found {
+                    app.state::<crate::preview_host::Preview>().set_clip(audio[cut..].to_vec(), report.params);
+                }
                 ScanDone { report: Some(report), error: None }
             }
             Err(e) => ScanDone { report: None, error: Some(e.to_string()) },
