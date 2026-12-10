@@ -1,6 +1,7 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod auto;
 mod host;
 mod hotkeys;
 mod tray;
@@ -17,6 +18,7 @@ fn main() {
             app.state::<host::Host>().attach(app.handle().clone());
             tray::init(app)?;
             hotkeys::init(app)?;
+            auto::init(app);
             app.state::<preview_host::Preview>().attach(app.handle().clone(), host::models_dir());
             Ok(())
         })
@@ -34,6 +36,10 @@ fn main() {
             tray::set_muted,
             hotkeys::get_hotkeys,
             hotkeys::set_hotkeys,
+            auto::get_profiles,
+            auto::set_app_rule,
+            auto::remove_app_rule,
+            auto::set_auto,
             preview_host::preview_play,
             preview_host::preview_stop,
             updates::check_for_update,

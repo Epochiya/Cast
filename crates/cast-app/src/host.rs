@@ -124,11 +124,11 @@ fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
                     info
                 });
                 let _ = reply.send(result.map_err(|e| e.to_string()));
-                crate::tray::engine_changed(&app, engine.is_some());
+                crate::tray::engine_changed(&app, engine.as_ref());
             }
             Ok(Cmd::Stop) => {
                 engine = None;
-                crate::tray::engine_changed(&app, false);
+                crate::tray::engine_changed(&app, None);
             }
             Ok(Cmd::Mute(m)) => {
                 if let Some(e) = &engine {
@@ -247,6 +247,7 @@ pub fn stop(host: State<'_, Host>) -> Result<(), String> {
 #[tauri::command]
 pub fn set_params(app: AppHandle, host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
     crate::tray::params_changed(&app, &params);
+    crate::auto::manual(&app);
     host.send(Cmd::Params(params))
 }
 
