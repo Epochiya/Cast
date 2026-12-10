@@ -2,7 +2,36 @@
   import { onMount } from 'svelte';
   import * as api from './api.js';
 
-  let { settings = $bindable(), devices, running, monitorError } = $props();
+  let { settings = $bindable(), devices, running, monitorError, presets = [] } = $props();
+
+  // ---- Automatic presets (crates/cast-app/src/auto.rs) ----
+  let profiles = $state(null);
+  let autoError = $state('');
+  let newExe = $state('');
+  let newPreset = $state('gaming');
+
+  async function autoCall(fn) {
+    autoError = '';
+    try {
+      profiles = await fn();
+      return true;
+    } catch (e) {
+      autoError = String(e);
+      return false;
+    }
+  }
+
+  /** A stored rule preset (built-in name or a file path) -> something readable. */
+  function presetName(spec) {
+    const p = presets.find((x) => x.id.toLowerCase() === spec.toLowerCase());
+    if (p) return p.label;
+    if (/[\\/]my-mic\.json$/i.test(spec)) return 'My mic (scanned)';
+    return spec.split(/[\\/]/).pop();
+  }
+
+  async function addRule() {
+    if (await autoCall(() => api.setAppRule(newExe, newPreset))) newExe = '';
+  }
 
   const HOTKEYS = [
     { key: 'toggle_mute', label: 'Mute / unmute' },
@@ -24,6 +53,10 @@
         hotkeyErrors = h.errors;
       })
       .catch((e) => (hotkeyErrors = [String(e)]));
+    autoCall(api.getProfiles);
+    // Keep "Now" and "paused" current while this screen is open.
+    const offs = [api.on('auto-switch', () => autoCall(api.getProfiles))];
+    return () => offs.forEach((off) => off());
   });
 
   async function saveHotkeys() {
@@ -119,6 +152,62 @@
   </div>
 
   <div class="card block">
+    <div class="label">Automatic presets</div>
+    <p class="muted">
+      Switch preset by itself: a rule's preset while that app uses Cast Mic, otherwise your mic's scanned
+      profile, otherwise {profiles ? presetName(profiles.fallback) : 'the fallback preset'}. Picking a preset
+      by hand pauses it until an app joins or leaves, or the mic changes.
+    </p>
+    {#if profiles}
+      <label class="toggle">
+        <input type="checkbox" checked={profiles.auto} onchange={(e) => autoCall(() => api.setAuto(e.currentTarget.checked))} />
+        <span>Automatic presets on</span>
+      </label>
+      {#if profiles.auto && running}
+        <small class="muted">
+          {#if profiles.paused}
+            Paused: you picked settings by hand.
+          {:else if profiles.active}
+            Now: {profiles.active.label} ({profiles.active.reason})
+          {:else}
+            Waiting for the first check…
+          {/if}
+        </small>
+      {/if}
+
+      <div class="sub">App rules</div>
+      {#each profiles.apps as r (r.exe)}
+        <div class="rule">
+          <span class="num">{r.exe}</span>
+          <span class="muted">{presetName(r.preset)}</span>
+          <button class="btn ghost tiny" onclick={() => autoCall(() => api.removeAppRule(r.exe))} aria-label="Remove the rule for {r.exe}">Remove</button>
+        </div>
+      {:else}
+        <small class="muted">No app rules yet.</small>
+      {/each}
+      <div class="rule add">
+        <input class="key num" type="text" bind:value={newExe} placeholder="Discord.exe" spellcheck="false" aria-label="App exe name" />
+        <select bind:value={newPreset} aria-label="Preset for this app">
+          {#each presets as p (p.id)}
+            <option value={p.id}>{p.label}</option>
+          {/each}
+        </select>
+        <button class="btn" onclick={addRule} disabled={!newExe.trim()}>Add</button>
+      </div>
+
+      {#if profiles.mics.length}
+        <div class="sub">Mics with a scanned profile</div>
+        {#each profiles.mics as m (m.id)}
+          <small class="muted">{m.name}</small>
+        {/each}
+      {/if}
+    {/if}
+    {#if autoError}
+      <div class="banner" role="alert">{autoError}</div>
+    {/if}
+  </div>
+
+  <div class="card block">
     <div class="label">Where things are kept</div>
     <p class="muted">
       Your scanned preset and per-mic profiles live in <span class="num">%APPDATA%\Cast</span>. Nothing leaves
@@ -178,6 +267,27 @@
   }
   .ok {
     color: var(--accent);
+  }
+  .sub {
+    color: var(--text-2);
+    font-weight: 600;
+  }
+  .rule {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    gap: 10px;
+  }
+  .rule.add {
+    grid-template-columns: 1fr 130px auto;
+  }
+  .rule select {
+    height: 36px;
+  }
+  .tiny {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
   }
   .toggle {
     display: flex;
