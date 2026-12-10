@@ -1,5 +1,43 @@
 <script>
+  import { onMount } from 'svelte';
+  import * as api from './api.js';
+
   let { settings = $bindable(), devices, running, monitorError } = $props();
+
+  const HOTKEYS = [
+    { key: 'toggle_mute', label: 'Mute / unmute' },
+    { key: 'push_to_talk', label: 'Push to talk (hold)', hint: 'While set, Cast Mic stays muted except while you hold it.' },
+    { key: 'toggle_power', label: 'Cast on / off' },
+    { key: 'cycle_preset', label: 'Next preset' },
+  ];
+  let hotkeys = $state(null);
+  let overlay = $state(true);
+  let hotkeyErrors = $state([]);
+  let hotkeyNote = $state('');
+
+  onMount(() => {
+    api
+      .getHotkeys()
+      .then((h) => {
+        hotkeys = h.hotkeys;
+        overlay = h.mute_overlay;
+        hotkeyErrors = h.errors;
+      })
+      .catch((e) => (hotkeyErrors = [String(e)]));
+  });
+
+  async function saveHotkeys() {
+    hotkeyNote = '';
+    try {
+      const h = await api.setHotkeys($state.snapshot(hotkeys), overlay);
+      hotkeys = h.hotkeys;
+      overlay = h.mute_overlay;
+      hotkeyErrors = h.errors;
+      if (!h.errors.length) hotkeyNote = 'Saved.';
+    } catch (e) {
+      hotkeyErrors = [String(e)];
+    }
+  }
 
   const BUFFERS = [
     { ms: 10, label: '10 ms', hint: 'Lowest delay; may crackle on a busy PC' },
@@ -56,6 +94,31 @@
   </div>
 
   <div class="card block">
+    <div class="label">Hotkeys</div>
+    <p class="muted">Work everywhere, even while you're in a game. Type a combination like Ctrl+Shift+M; leave empty for none.</p>
+    {#if hotkeys}
+      {#each HOTKEYS as h (h.key)}
+        <label class="field">
+          <span>{h.label}</span>
+          <input class="key num" type="text" bind:value={hotkeys[h.key]} placeholder="none" spellcheck="false" />
+          {#if h.hint}<small class="muted">{h.hint}</small>{/if}
+        </label>
+      {/each}
+      <label class="toggle">
+        <input type="checkbox" bind:checked={overlay} />
+        <span>Show a small "Muted" badge on top of other windows while muted</span>
+      </label>
+      <div class="row">
+        <button class="btn primary" onclick={saveHotkeys}>Save hotkeys</button>
+        {#if hotkeyNote}<span class="ok">{hotkeyNote}</span>{/if}
+      </div>
+    {/if}
+    {#each hotkeyErrors as e}
+      <div class="banner" role="alert">{e}</div>
+    {/each}
+  </div>
+
+  <div class="card block">
     <div class="label">Where things are kept</div>
     <p class="muted">
       Your scanned preset and per-mic profiles live in <span class="num">%APPDATA%\Cast</span>. Nothing leaves
@@ -99,6 +162,22 @@
   input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
+  }
+  .key {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    user-select: text;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .ok {
+    color: var(--accent);
   }
   .toggle {
     display: flex;

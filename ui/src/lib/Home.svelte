@@ -6,12 +6,15 @@
     devices,
     presets,
     running,
+    muted,
+    pttKey,
     busy,
     info,
     stats,
     error,
     history,
     onToggle,
+    onMute,
     onScan,
     onRefresh,
   } = $props();
@@ -51,15 +54,32 @@
         </svg>
       </button>
       <div class="status">
-        <div class="headline">{running ? 'Cast is live' : busy ? 'Starting…' : 'Cast is off'}</div>
+        <div class="headline" class:muted={running && muted}>
+          {running ? (muted ? 'Muted' : 'Cast is live') : busy ? 'Starting…' : 'Cast is off'}
+        </div>
         <div class="sub">
-          {#if running && info}
+          {#if running && muted && pttKey}
+            Hold {pttKey} to talk
+          {:else if running && info}
             {info.input} → {info.output}
+          {:else if running}
+            Started from the tray
           {:else}
             Turn on to clean up your mic
           {/if}
         </div>
       </div>
+      {#if running}
+        <button
+          class="btn mute"
+          class:on={muted}
+          onclick={onMute}
+          aria-pressed={muted}
+          aria-label={muted ? 'Unmute Cast Mic' : 'Mute Cast Mic'}
+        >
+          {muted ? 'Unmute' : 'Mute'}
+        </button>
+      {/if}
       <div class="loudness">
         <span class="label">Loudness</span>
         <span class="big num">{lufs ?? '–'}</span>
@@ -296,6 +316,17 @@
   }
   .scan {
     width: 100%;
+  }
+  .headline.muted {
+    color: var(--danger);
+  }
+  .mute {
+    flex: none;
+  }
+  .mute.on {
+    border-color: rgba(248, 113, 113, 0.5);
+    background: rgba(248, 113, 113, 0.12);
+    color: #fecaca;
   }
   .toggle {
     display: flex;
