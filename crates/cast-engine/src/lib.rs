@@ -12,6 +12,7 @@ pub mod dnsmos;
 pub mod dsp;
 mod engine;
 pub mod metrics;
+mod monitor;
 pub mod offline;
 pub mod profiles;
 mod processor;
@@ -24,6 +25,7 @@ pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};
 pub use devices::{find_virtual_output, list_devices, DeviceInfo};
 pub use dsp::params::{ChainParams, Intensity, PRESET_NAMES};
 pub use engine::{Engine, EngineConfig};
+pub use monitor::MonitorConfig;
 pub use processor::{Passthrough, Processor};
 pub use stats::{to_dbfs, Stats, StatsSnapshot};
 

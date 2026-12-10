@@ -7,7 +7,7 @@ mod wav;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use cast_engine::dsp::chain::CHAIN_LATENCY_MS;
 use cast_engine::{
     find_virtual_output, list_devices, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, Intensity,
-    StatsSnapshot, PRESET_NAMES,
+    MonitorConfig, StatsSnapshot, PRESET_NAMES,
 };
 use clap::{Parser, Subcommand};
 
@@ -70,6 +70,12 @@ enum Command {
         /// Switch presets by app and mic from `cast profiles` (app rule, then mic profile, then fallback).
         #[arg(long)]
         auto: bool,
+        /// Also play the processed voice on this output (part of its name, e.g. your headphones).
+        #[arg(long)]
+        monitor: Option<String>,
+        /// Monitor level relative to what goes out, in dB.
+        #[arg(long, default_value_t = -6.0, allow_negative_numbers = true)]
+        monitor_db: f32,
     },
     /// Mic Scan: ~8 s of quiet, then read a short text; grades your setup and saves a tuned preset.
     Scan {
@@ -160,6 +166,7 @@ struct RunArgs {
     buffer_ms: u32,
     seconds: Option<u64>,
     auto: bool,
+    monitor: Option<MonitorConfig>,
 }
 
 fn main() -> ExitCode {
@@ -168,8 +175,9 @@ fn main() -> ExitCode {
         Command::Devices(args) => devices_cmd::run(args),
         Command::Profiles(args) => profiles_cmd::run(args),
         Command::Presets { name } => presets(name),
-        Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto } => {
-            run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto })
+        Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto, monitor, monitor_db } => {
+            let monitor = monitor.map(|device| MonitorConfig { device, level_db: monitor_db });
+            run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto, monitor })
         }
         Command::Scan { input, file, silence_secs, preset, save, json } => load_preset(&preset).and_then(|(base, _)| {
             let save = save.unwrap_or_else(|| default_models_dir().with_file_name("my-mic.json"));
@@ -300,18 +308,30 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
     if let Some(f) = &preset_file {
         println!("  editing {} applies it live", f.display());
     }
+    if let Some(m) = args.monitor {
+        let level = m.level_db;
+        engine.set_monitor(Some(m))?;
+        println!("  monitor: {}  [{level:+.0} dB]", engine.monitor_device().unwrap_or_default());
+    }
     match args.seconds {
-        Some(s) => println!("Running for {s} s.\n"),
-        None => println!("Press Enter to stop.\n"),
+        Some(s) => println!("Running for {s} s. Type m + Enter to mute/unmute.\n"),
+        None => println!("Press Enter to stop. Type m + Enter to mute/unmute.\n"),
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let mute_presses = Arc::new(AtomicU32::new(0));
     {
-        let stop = stop.clone();
+        let (stop, mute_presses) = (stop.clone(), mute_presses.clone());
         thread::spawn(move || {
-            // Only a real line stops it; a closed stdin (scripts, services) must not.
-            if let Some(Ok(_)) = io::stdin().lock().lines().next() {
-                stop.store(true, Ordering::Relaxed);
+            // "m" toggles mute; any other line stops. A closed stdin (scripts, services) must not.
+            for line in io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().eq_ignore_ascii_case("m") {
+                    mute_presses.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
             }
         });
     }
@@ -330,6 +350,10 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
     while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
         tick += 1;
+        if mute_presses.swap(0, Ordering::Relaxed) % 2 == 1 {
+            engine.set_muted(!engine.is_muted());
+            println!("\n  {}", if engine.is_muted() { "MUTED (m + Enter to unmute)" } else { "unmuted" });
+        }
         last = engine.stats.snapshot();
         // Skip the first half second while the queue fills, and AGC/loudness's first 3 s.
         if started.elapsed() > Duration::from_millis(500) {
@@ -555,6 +579,13 @@ mod tests {
         assert_eq!(engine, EngineKind::DeepFilter, "default engine");
         assert!(Cli::try_parse_from(["cast", "run", "--engine", "bogus"]).is_err());
         assert!(Cli::try_parse_from(["cast", "run", "--intensity", "loud"]).is_err());
+        let cli = Cli::try_parse_from(["cast", "run", "--monitor", "Headphones", "--monitor-db", "-12"]).unwrap();
+        let Command::Run { monitor, monitor_db, .. } = cli.command else { panic!() };
+        assert_eq!((monitor.as_deref(), monitor_db), (Some("Headphones"), -12.0));
+        let Command::Run { monitor, monitor_db, .. } = Cli::try_parse_from(["cast", "run"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!((monitor, monitor_db), (None, -6.0), "monitor off by default, -6 dB when on");
     }
 
     #[test]
