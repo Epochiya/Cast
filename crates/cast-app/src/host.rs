@@ -13,10 +13,14 @@ use cast_engine::{find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfi
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-enum Cmd {
+pub(crate) enum Cmd {
     Start { config: EngineConfig, params: ChainParams, reply: Sender<Result<EngineInfo, String>> },
     Stop,
     Params(ChainParams),
+    /// Mute or unmute the running engine (tray, hotkeys, push-to-talk; see tray.rs).
+    Mute(bool),
+    /// Start again with the last settings, or defaults if never started (tray / hotkey "Cast on").
+    Resume,
 }
 
 /// Shared with every command through Tauri's state.
@@ -47,7 +51,7 @@ impl Host {
         }
     }
 
-    fn send(&self, cmd: Cmd) -> Result<(), String> {
+    pub(crate) fn send(&self, cmd: Cmd) -> Result<(), String> {
         let slot = self.tx.lock().map_err(|_| "engine host lock poisoned".to_string())?;
         let tx = slot.as_ref().ok_or("engine host not running")?;
         tx.send(cmd).map_err(|_| "engine host stopped".to_string())
@@ -77,6 +81,7 @@ struct StatsDto {
     agc_db: f32,
     dropouts: u64,
     late_blocks: u64,
+    muted: bool,
 }
 
 impl From<&StatsSnapshot> for StatsDto {
@@ -95,41 +100,91 @@ impl From<&StatsSnapshot> for StatsDto {
             agc_db: finite(s.agc_gain_db, 0.0),
             dropouts: s.underruns + s.overruns,
             late_blocks: s.ai_misses,
+            muted: false,
         }
     }
 }
 
 fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
     let mut engine: Option<Engine> = None;
+    // What the engine last started with, for Resume.
+    let mut last: Option<(EngineConfig, ChainParams)> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(33)) {
             Ok(Cmd::Start { config, params, reply }) => {
-                engine = None; // stop the old one before opening the devices again
-                let result = Engine::start(&config, &params).map(|e| {
-                    let info = EngineInfo {
-                        input: e.input_name.clone(),
-                        output: e.output_name.clone(),
-                        input_format: e.input_format.clone(),
-                        output_format: e.output_format.clone(),
-                    };
-                    engine = Some(e);
-                    info
-                });
-                let _ = reply.send(result.map_err(|e| e.to_string()));
+                let result = start_engine(&mut engine, &config, &params);
+                if result.is_ok() {
+                    last = Some((config, params));
+                }
+                let _ = reply.send(result);
+                crate::tray::engine_changed(&app, engine.is_some());
             }
-            Ok(Cmd::Stop) => engine = None,
+            Ok(Cmd::Resume) if engine.is_none() => {
+                let result = last.clone().map_or_else(default_start, Ok).and_then(|(config, params)| {
+                    start_engine(&mut engine, &config, &params)?;
+                    last = Some((config, params));
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    let _ = app.emit("engine-error", e);
+                }
+                crate::tray::engine_changed(&app, engine.is_some());
+            }
+            Ok(Cmd::Resume) => {}
+            Ok(Cmd::Stop) => {
+                engine = None;
+                crate::tray::engine_changed(&app, false);
+            }
             Ok(Cmd::Params(p)) => {
+                if let Some((_, lp)) = &mut last {
+                    *lp = p;
+                }
                 if let Some(e) = &engine {
                     e.set_params(&p);
+                }
+            }
+            Ok(Cmd::Mute(m)) => {
+                if let Some(e) = &engine {
+                    e.set_muted(m);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if let Some(e) = &engine {
-            let _ = app.emit("stats", StatsDto::from(&e.stats.snapshot()));
+            let mut dto = StatsDto::from(&e.stats.snapshot());
+            dto.muted = e.is_muted();
+            let _ = app.emit("stats", dto);
         }
     }
+}
+
+fn start_engine(slot: &mut Option<Engine>, config: &EngineConfig, params: &ChainParams) -> Result<EngineInfo, String> {
+    *slot = None; // stop the old one before opening the devices again
+    let e = Engine::start(config, params).map_err(|e| e.to_string())?;
+    let info = EngineInfo {
+        input: e.input_name.clone(),
+        output: e.output_name.clone(),
+        input_format: e.input_format.clone(),
+        output_format: e.output_format.clone(),
+    };
+    *slot = Some(e);
+    Ok(info)
+}
+
+/// Resume with nothing started yet: default mic, the virtual cable, dfn3, the first preset ("My mic" if
+/// scanned, else Podcast).
+fn default_start() -> Result<(EngineConfig, ChainParams), String> {
+    let output = find_virtual_output().ok_or("No virtual cable found. Open Cast to choose an output.")?;
+    let params = presets().into_iter().next().map(|p| p.params).unwrap_or_default();
+    let config = EngineConfig {
+        input: None,
+        output: Some(output),
+        buffer_ms: 20,
+        engine: EngineKind::DeepFilter,
+        models: models_dir(),
+    };
+    Ok((config, params))
 }
 
 /// `models` next to the running exe (same place as the CLI).
@@ -188,6 +243,7 @@ pub fn list_devices() -> Result<Devices, String> {
 
 #[tauri::command]
 pub fn start(
+    app: AppHandle,
     host: State<'_, Host>,
     input: Option<String>,
     output: Option<String>,
@@ -203,6 +259,7 @@ pub fn start(
         )?),
     };
     let config = EngineConfig { input, output, buffer_ms: 20, engine: kind, models: models_dir() };
+    crate::tray::params_changed(&app, &params);
     let (reply_tx, reply_rx) = mpsc::channel();
     host.send(Cmd::Start { config, params, reply: reply_tx })?;
     reply_rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "the engine did not start in time".to_string())?
@@ -214,15 +271,16 @@ pub fn stop(host: State<'_, Host>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_params(host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
+pub fn set_params(app: AppHandle, host: State<'_, Host>, params: ChainParams) -> Result<(), String> {
+    crate::tray::params_changed(&app, &params);
     host.send(Cmd::Params(params))
 }
 
 #[derive(Serialize)]
 pub struct PresetDto {
-    id: String,
-    label: String,
-    params: ChainParams,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) params: ChainParams,
 }
 
 /// Built-in presets, plus "My mic" if a scan has been saved.

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The Cast window: core events and window basics. Cast's own commands need no plugin permissions.",
-  "windows": ["main"],
+  "description": "The Cast window and the mute overlay: core events and window basics. Cast's own commands need no plugin permissions, and global hotkeys are registered from Rust (tauri-plugin-global-shortcut), so the webviews get no global-shortcut permissions.",
+  "windows": ["main", "overlay"],
   "permissions": ["core:default"]
 }
