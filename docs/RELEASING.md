@@ -56,9 +56,10 @@ Built by Tauri 2's NSIS bundler in the **Build installer** step:
   (presets and mic profiles). Tauri's optional "delete app data" box only covers folders named
   after the bundle identifier (`app.cast.mic`).
 - The step lists the installer's contents with 7-Zip in the log.
-- **Unsigned:** the installer and exes are not code-signed yet. Windows SmartScreen shows
-  "Windows protected your PC" until they are; users choose More info > Run anyway. The release
-  notes say so.
+- **Signing:** `release.yml` signs the exes and the installer only if signing secrets are set
+  ([SIGNING.md](SIGNING.md)). Without them (today) everything is unsigned: Windows SmartScreen shows
+  "Windows protected your PC" and users choose More info > Run anyway. The release notes say
+  which.
 
 ## What's in the zip
 
@@ -82,10 +83,9 @@ Built by Tauri 2's NSIS bundler in the **Build installer** step:
 
 ## Next steps (not built yet)
 
-- **Code signing:** sign `CastApp.exe`, `cast.exe` and the installer so SmartScreen stops warning.
-  Azure Artifact Signing or an OV/EV certificate works for apps; Tauri can sign during the build
-  (`bundle.windows.signCommand`). The own "Cast Mic" driver needs Microsoft attestation signing
-  (`docs/DRIVER.md`).
+- **Code signing:** the workflow is ready; get a certificate and add the secrets
+  ([SIGNING.md](SIGNING.md)). The own "Cast Mic" driver needs Microsoft attestation signing on top
+  ([DRIVER.md](DRIVER.md)).
 - **Updater:** the Tauri updater plugin, with `bundle.createUpdaterArtifacts`, an updater signing
   key kept as a repository secret, and an update manifest (`latest.json`) attached to each release.
 - **VB-CABLE in the installer:** only after VB-Audio replies to the permission email in
