@@ -92,6 +92,26 @@ pub struct Voices {
     pub enabled: bool,
 }
 
+/// Smart idle (SPEC §2): after this much silence the AI model is skipped and the background is turned
+/// down by `denoise.max_reduction_db` instead; it wakes on the first voiced block. See `idle.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Idle {
+    pub enabled: bool,
+    pub after_ms: f32,
+}
+
+/// What Mic Scan measured about the room when it made these settings (None: not from a scan). The
+/// engine compares the live room with `floor_dbfs` (auto-adapt, SPEC §6); `scan::quick_retune` uses both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    /// Background level, raw mic (before input gain), dBFS RMS.
+    pub floor_dbfs: Option<f32>,
+    /// Typical speech level, raw mic, dBFS RMS.
+    pub speech_dbfs: Option<f32>,
+}
+
 /// Stage 7: soft downward expander (turns the gaps between words down, never chops).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -210,6 +230,8 @@ pub struct ChainParams {
     pub breath: Breath,
     pub agc: Agc,
     pub limiter: Limiter,
+    pub idle: Idle,
+    pub room: Room,
 }
 
 // Defaults = the "podcast" preset.
@@ -276,6 +298,11 @@ impl Default for Agc {
         Self { enabled: true, target_lufs: -16.0, max_gain_db: 9.0, max_cut_db: 6.0 }
     }
 }
+impl Default for Idle {
+    fn default() -> Self {
+        Self { enabled: true, after_ms: crate::idle::IDLE_AFTER_MS }
+    }
+}
 impl Default for Limiter {
     fn default() -> Self {
         Self { enabled: true, ceiling_dbtp: -1.0, release_ms: 60.0 }
@@ -299,6 +326,8 @@ impl Default for ChainParams {
             breath: Breath::default(),
             agc: Agc::default(),
             limiter: Limiter::default(),
+            idle: Idle::default(),
+            room: Room::default(),
         }
     }
 }

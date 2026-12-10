@@ -82,6 +82,18 @@ pub struct Stats {
     pub lufs: AtomicF32,
     /// Blocks treated as breaths.
     pub breaths: AtomicU64,
+
+    /// Smart idle: the AI thread is skipping the model (long silence).
+    pub ai_idle: AtomicBool,
+    /// Blocks the model was skipped for.
+    pub ai_idle_blocks: AtomicU64,
+    /// Auto-adapt: the room is far from what the preset's scan measured, for a while.
+    pub env_changed: AtomicBool,
+    /// Room floor now and the floor it is compared with, dBFS (0.0 = not known yet).
+    pub env_floor_db: AtomicF32,
+    pub env_baseline_db: AtomicF32,
+    /// The active preset's scan floor (`ChainParams::room.floor_dbfs`), for the input thread; 0.0 = none.
+    pub(crate) room_floor_db: AtomicF32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,6 +128,14 @@ pub struct StatsSnapshot {
     pub agc_gain_db: f32,
     pub lufs: f32,
     pub breaths: u64,
+    /// The AI is idling (model skipped during silence).
+    pub ai_idle: bool,
+    pub ai_idle_blocks: u64,
+    /// The room changed a lot from the preset's scan: offer a quick re-tune.
+    pub env_changed: bool,
+    /// Room floor now, and what it is compared with (the scan's, or the start of the run's), dBFS.
+    pub env_floor_db: Option<f32>,
+    pub env_baseline_db: Option<f32>,
 }
 
 impl StatsSnapshot {
@@ -173,6 +193,11 @@ impl Stats {
             agc_gain_db: self.agc_gain_db.load(),
             lufs: self.lufs.load(),
             breaths: self.breaths.load(Relaxed),
+            ai_idle: self.ai_idle.load(Relaxed),
+            ai_idle_blocks: self.ai_idle_blocks.load(Relaxed),
+            env_changed: self.env_changed.load(Relaxed),
+            env_floor_db: known(self.env_floor_db.load()),
+            env_baseline_db: known(self.env_baseline_db.load()),
         }
     }
 
@@ -186,6 +211,11 @@ impl Stats {
         self.ai_ns_total.fetch_add(ns, Relaxed);
         self.ai_blocks.fetch_add(1, Relaxed);
     }
+}
+
+/// dB values kept in an `AtomicF32` use 0.0 for "not known" (no real floor is 0 dBFS).
+fn known(db: f32) -> Option<f32> {
+    (db != 0.0 && db.is_finite()).then_some(db)
 }
 
 /// Linear amplitude to dBFS, floored at -96 dB.

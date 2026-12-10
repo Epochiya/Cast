@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::denoise::{self, Denoiser, EngineKind, RnNoise};
+use crate::idle::IdleGate;
 use crate::voices::{self, VoiceFilter};
 use crate::{Result, Stats, BLOCK_SIZE};
 
@@ -37,6 +38,9 @@ pub(crate) struct AiShared {
     pub max_reduction_db: AtomicU32,
     /// Run other-voices suppression after the denoiser (the chain's `voices` switch).
     pub voices: AtomicBool,
+    /// Smart idle on (the chain's `idle.enabled`) and after how much silence (f32 ms as bits).
+    pub idle: AtomicBool,
+    pub idle_after_ms: AtomicU32,
 }
 
 impl AiShared {
@@ -62,6 +66,12 @@ impl AiThread {
     /// Switch other-voices suppression. A no-op if its model was not found at start.
     pub(crate) fn set_voices(&self, on: bool) {
         self.shared.voices.store(on, Relaxed);
+    }
+
+    /// Smart idle: skip the model after `after_ms` of silence (see `idle.rs`).
+    pub(crate) fn set_idle(&self, on: bool, after_ms: f32) {
+        self.shared.idle_after_ms.store(after_ms.to_bits(), Relaxed);
+        self.shared.idle.store(on, Relaxed);
     }
 }
 
@@ -134,7 +144,8 @@ pub(crate) fn start(
             if can_fallback(kind) { Some(Box::new(RnNoise::new())) } else { None };
         stats.set_engine(kind);
         let _ = ready_tx.send(Ok(()));
-        ai_loop(primary, fallback, voice_filter, ai_rx, ai_tx, &thread_shared, &stats);
+        let gate = IdleGate::new(kind.algorithmic_latency_ms());
+        ai_loop(primary, fallback, voice_filter, gate, (ai_rx, ai_tx), &thread_shared, &stats);
     })?;
 
     match ready_rx.recv() {
@@ -158,8 +169,8 @@ fn ai_loop(
     mut primary: Box<dyn Denoiser>,
     mut fallback: Option<Box<dyn Denoiser>>,
     mut voice_filter: Option<VoiceFilter>,
-    mut rx: Consumer<Block>,
-    mut tx: Producer<Block>,
+    mut gate: IdleGate,
+    (mut rx, mut tx): (Consumer<Block>, Producer<Block>),
     shared: &AiShared,
     stats: &Stats,
 ) {
@@ -195,17 +206,29 @@ fn ai_loop(
             Some(fb) if falling_back => fb,
             _ => &mut primary,
         };
-        let raw = block.data;
+        let mut voices = voices;
+        let idle_on = shared.idle.load(Relaxed);
+        gate.set_after_ms(f32::from_bits(shared.idle_after_ms.load(Relaxed)));
         let t = Instant::now();
-        if denoiser.process(&mut block.data).is_err() {
-            block.data = raw;
-            stats.ai_errors.fetch_add(1, Relaxed);
-        }
-        if let Some(v) = voices {
-            // Leaves a valid, in-time block even when the model fails.
-            if v.process(&mut block.data).is_err() {
-                stats.ai_errors.fetch_add(1, Relaxed);
+        let mut errors = 0;
+        // Smart idle: during long silence the model is skipped (see idle.rs).
+        let step = gate.process(&mut block.data, idle_on, f32::from_bits(applied_reduction), |b| {
+            let raw = *b;
+            if denoiser.process(b).is_err() {
+                *b = raw;
+                errors += 1;
             }
+            if let Some(v) = voices.as_mut() {
+                // Leaves a valid, in-time block even when the model fails.
+                if v.process(b).is_err() {
+                    errors += 1;
+                }
+            }
+        });
+        stats.ai_errors.fetch_add(errors, Relaxed);
+        stats.ai_idle.store(step.idle, Relaxed);
+        if step.idle {
+            stats.ai_idle_blocks.fetch_add(1, Relaxed);
         }
         stats.record_ai_time(t.elapsed());
 

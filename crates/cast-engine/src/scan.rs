@@ -9,7 +9,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 
-use crate::dsp::params::{ChainParams, Hum};
+use crate::dsp::params::{ChainParams, Hum, Room};
 use crate::metrics::integrated_lufs;
 use crate::SAMPLE_RATE;
 
@@ -292,21 +292,8 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
         NoiseKind::Quiet
     };
 
-    // Hum: a sharp line at 50 or 60 Hz or its 2nd/3rd harmonic, in the silence.
-    let fine = Spectrum::of(&quiet, 16_384);
-    let hum_score = |base_hz: f32| (1..=3).map(|h| fine.peak_prominence_db(base_hz * h as f32)).fold(f32::MIN, f32::max);
-    let (h50, h60) = (hum_score(50.0), hum_score(60.0));
-    let hum_hz = match (h50 >= 15.0, h60 >= 15.0) {
-        (false, false) => None,
-        _ if h60 > h50 => Some(60.0),
-        _ => Some(50.0),
-    };
-
-    // Rumble: low-frequency noise well above the low-mid noise, and not negligible.
-    let quiet_spec = Spectrum::of(&quiet, 4096);
-    let lows = lowpass(&lowpass(&quiet, 80.0), 80.0);
-    let rumble_level = db(lows.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / lows.len().max(1) as f64);
-    let rumble = quiet_spec.density_db(20.0, 80.0) > quiet_spec.density_db(150.0, 400.0) + 10.0 && rumble_level > -75.0;
+    let hum_hz = detect_hum(&quiet);
+    let rumble = detect_rumble(&quiet);
 
     // Speech: frames clearly above the noise floor.
     let speech_peaks = frame_peak_db(speech);
@@ -497,13 +484,7 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
     }
 
     // Stage 3: how hard the AI works.
-    p.denoise.max_reduction_db = if r.snr_db > 40.0 {
-        15.0
-    } else if r.snr_db > 25.0 {
-        30.0
-    } else {
-        45.0
-    };
+    p.denoise.max_reduction_db = denoise_for_snr(r.snr_db);
     did.push(format!(
         "Set noise removal to {} (your voice is {:.0} dB above the background{})",
         match p.denoise.max_reduction_db as u32 {
@@ -523,7 +504,9 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
     }
 
     // Stage 7: expander just above where the (boosted, denoised) background will sit.
-    p.expander.threshold_db = (r.noise_floor_dbfs + gain + 6.0).clamp(-60.0, -35.0);
+    p.expander.threshold_db = expander_threshold(r.noise_floor_dbfs, gain);
+    // Remember the room, for auto-adapt and quick re-tune.
+    p.room = Room { floor_dbfs: Some(r.noise_floor_dbfs), speech_dbfs: Some(r.noise_floor_dbfs + r.snr_db) };
 
     // Stage 9: gentle tone correction (half the deviation, only past 3 dB, capped at 4 dB).
     match &r.tone {
@@ -639,6 +622,83 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
 pub const ENHANCEMENTS_TIP: &str = "Windows audio enhancements are on for this mic, so Windows processes your \
 voice before Cast does and the two fight each other. Turn them off: Settings > System > Sound > your mic > \
 Audio enhancements: Off.";
+
+// ---------- shared room decisions (analyze and quick_retune) ----------
+
+/// Hum: a sharp line at 50 or 60 Hz or its 2nd/3rd harmonic, in the silence.
+fn detect_hum(quiet: &[f32]) -> Option<f32> {
+    let fine = Spectrum::of(quiet, 16_384);
+    let hum_score = |base_hz: f32| (1..=3).map(|h| fine.peak_prominence_db(base_hz * h as f32)).fold(f32::MIN, f32::max);
+    let (h50, h60) = (hum_score(50.0), hum_score(60.0));
+    match (h50 >= 15.0, h60 >= 15.0) {
+        (false, false) => None,
+        _ if h60 > h50 => Some(60.0),
+        _ => Some(50.0),
+    }
+}
+
+/// Rumble: low-frequency noise well above the low-mid noise, and not negligible.
+fn detect_rumble(quiet: &[f32]) -> bool {
+    let quiet_spec = Spectrum::of(quiet, 4096);
+    let lows = lowpass(&lowpass(quiet, 80.0), 80.0);
+    let rumble_level = db(lows.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / lows.len().max(1) as f64);
+    quiet_spec.density_db(20.0, 80.0) > quiet_spec.density_db(150.0, 400.0) + 10.0 && rumble_level > -75.0
+}
+
+/// Stage 3: how hard the AI works, from how far the voice is above the background.
+fn denoise_for_snr(snr_db: f32) -> f32 {
+    if snr_db > 40.0 {
+        15.0
+    } else if snr_db > 25.0 {
+        30.0
+    } else {
+        45.0
+    }
+}
+
+/// Stage 7: expander just above where the (boosted, denoised) background will sit.
+fn expander_threshold(floor_dbfs: f32, gain_db: f32) -> f32 {
+    (floor_dbfs + gain_db + 6.0).clamp(-60.0, -35.0)
+}
+
+// ---------- quick re-tune (auto-adapt, SPEC section 6) ----------
+
+/// Seconds of silence `quick_retune` is meant for.
+pub const RETUNE_SECS: f32 = 5.0;
+
+/// Typical gap between the speech peak the input gain aims at and the median talking RMS, to guess the
+/// speech level when a preset carries no `room.speech_dbfs` (it wasn't made by a scan).
+const SPEECH_CREST_DB: f32 = 15.0;
+
+/// "Quick re-tune" after the room changed: from ~5 s of silence (raw mic, 48 kHz mono) redo only the
+/// decisions that depend on the background: noise removal strength, expander threshold, hum notches
+/// and the rumble filter. Everything about the voice (gain, tone, de-esser, compressor ...) stays as in
+/// `current`. The new floor is stored in `room.floor_dbfs`, so the engine's "environment changed" flag
+/// compares with it from then on. Returns `current` unchanged for less than 1 s of audio or a mic that
+/// sends digital silence (muted).
+pub fn quick_retune(silence: &[f32], current: &ChainParams) -> ChainParams {
+    let mut p = *current;
+    let cut = (0.25 * FS) as usize;
+    let quiet = if silence.len() > 4 * cut { &silence[cut..silence.len() - cut] } else { silence };
+    let frames = frame_rms_db(quiet);
+    if frames.len() < 100 {
+        return p;
+    }
+    let floor = percentile(&frames, 0.5);
+    if floor < DIGITAL_SILENCE_DBFS {
+        return p;
+    }
+    let speech = current.room.speech_dbfs.unwrap_or(TARGET_PEAK_DBFS - current.input_gain_db - SPEECH_CREST_DB);
+    p.denoise.max_reduction_db = denoise_for_snr(speech - floor);
+    p.expander.threshold_db = expander_threshold(floor, current.input_gain_db);
+    p.highpass.enabled = detect_rumble(quiet);
+    match detect_hum(quiet) {
+        Some(hz) => p.hum = Hum { enabled: true, mains_hz: hz, harmonics: 4 },
+        None => p.hum.enabled = false,
+    }
+    p.room = Room { floor_dbfs: Some(floor), speech_dbfs: current.room.speech_dbfs };
+    p
+}
 
 /// Checks that need the live system, not the audio: Windows audio enhancements on the scanned mic
 /// (SPEC section 4). Adds a tip at the top when they are on. Does nothing off Windows.
@@ -853,5 +913,89 @@ mod tests {
         let back: ScanReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back.grades, r.grades);
         assert!(!r.actions.is_empty());
+    }
+
+    fn retune_base() -> ChainParams {
+        let mut p = ChainParams {
+            input_gain_db: 6.0,
+            room: Room { floor_dbfs: Some(-70.0), speech_dbfs: Some(-30.0) },
+            ..ChainParams::default()
+        };
+        p.eq.mud_db = -3.0; // a voice setting: must survive a re-tune
+        p
+    }
+
+    #[test]
+    fn scan_remembers_the_room() {
+        let mut seed = 30;
+        let silence = noise(&mut seed, 0.0003, (8.0 * FS) as usize);
+        let speech = voice(0.2, 18.0, &mut seed);
+        let r = analyze(&silence, &speech, &base());
+        assert_eq!(r.params.room.floor_dbfs, Some(r.noise_floor_dbfs));
+        assert_eq!(r.params.room.speech_dbfs, Some(r.noise_floor_dbfs + r.snr_db));
+    }
+
+    #[test]
+    fn quick_retune_follows_a_louder_room_and_keeps_the_voice_settings() {
+        let mut seed = 31;
+        let silence = noise(&mut seed, 0.03, (5.0 * FS) as usize); // uniform: RMS 0.03/sqrt(3) = -35.2 dBFS
+        let p = quick_retune(&silence, &retune_base());
+        let floor = p.room.floor_dbfs.unwrap();
+        assert!((floor + 35.2).abs() < 1.0, "{floor}");
+        assert_eq!(p.denoise.max_reduction_db, 45.0, "voice only ~5 dB above the room: strong");
+        assert_eq!(p.expander.threshold_db, -35.0);
+        assert_eq!(p.room.speech_dbfs, Some(-30.0));
+        assert_eq!(p.eq.mud_db, -3.0);
+        assert_eq!(p.input_gain_db, 6.0);
+        assert!(!p.hum.enabled && !p.highpass.enabled);
+    }
+
+    #[test]
+    fn quick_retune_in_a_quiet_room_goes_light() {
+        let mut seed = 32;
+        let silence = noise(&mut seed, 0.0003, (5.0 * FS) as usize); // -75 dBFS
+        let p = quick_retune(&silence, &retune_base());
+        assert_eq!(p.denoise.max_reduction_db, 15.0);
+        assert_eq!(p.expander.threshold_db, -60.0);
+    }
+
+    #[test]
+    fn quick_retune_finds_new_hum_and_rumble() {
+        let mut seed = 33;
+        let mut silence = noise(&mut seed, 0.0005, (5.0 * FS) as usize);
+        for (i, s) in silence.iter_mut().enumerate() {
+            let t = i as f32 / FS;
+            *s += 0.003 * (2.0 * PI * 60.0 * t).sin() + 0.002 * (2.0 * PI * 120.0 * t).sin();
+        }
+        let p = quick_retune(&silence, &retune_base());
+        assert!(p.hum.enabled && p.hum.mains_hz == 60.0);
+
+        let rumble = lowpass(&lowpass(&noise(&mut seed, 0.2, (5.0 * FS) as usize), 40.0), 40.0);
+        let hiss = noise(&mut seed, 0.0005, (5.0 * FS) as usize);
+        let silence: Vec<f32> = hiss.iter().zip(&rumble).map(|(a, b)| a + b).collect();
+        let mut base = retune_base();
+        base.hum = Hum { enabled: true, mains_hz: 50.0, harmonics: 4 };
+        let p = quick_retune(&silence, &base);
+        assert!(p.highpass.enabled, "rumble found");
+        assert!(!p.hum.enabled, "the old hum is gone");
+    }
+
+    #[test]
+    fn quick_retune_leaves_a_muted_or_short_clip_alone() {
+        let base = retune_base();
+        let zeros = vec![0.0; (5.0 * FS) as usize];
+        assert_eq!(quick_retune(&zeros, &base), base);
+        let mut seed = 34;
+        assert_eq!(quick_retune(&noise(&mut seed, 0.03, (0.5 * FS) as usize), &base), base);
+    }
+
+    #[test]
+    fn quick_retune_guesses_the_voice_level_without_a_scan() {
+        let mut seed = 35;
+        let p = ChainParams::default(); // no scan, gain 0: speech guessed at -12 - 15 = -27 dBFS
+        let silence = noise(&mut seed, 0.0003, (5.0 * FS) as usize); // -75: 48 dB below
+        let r = quick_retune(&silence, &p);
+        assert_eq!(r.denoise.max_reduction_db, 15.0);
+        assert!(r.room.floor_dbfs.is_some() && r.room.speech_dbfs.is_none());
     }
 }
