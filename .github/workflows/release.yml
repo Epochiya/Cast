@@ -94,15 +94,14 @@ jobs:
         run: cargo build --release --locked -p cast-cli -p cast-app
 
       # --- Package ---
-      # Windows file names ignore case, so the app (Cast.exe) and the CLI cannot both be
-      # called cast.exe in one folder: the CLI ships as cast-cli.exe.
+      # Windows file names ignore case, so the app ships as CastApp.exe next to the CLI's cast.exe.
       - name: Assemble zip
         shell: pwsh
         run: |
           $dir = 'out/pkg'
           New-Item -ItemType Directory "$dir/models", "$dir/docs" | Out-Null
-          Copy-Item target/release/cast-app.exe "$dir/Cast.exe"
-          Copy-Item target/release/cast.exe "$dir/cast-cli.exe"
+          Copy-Item target/release/cast-app.exe "$dir/CastApp.exe"
+          Copy-Item target/release/cast.exe "$dir/cast.exe"
           Copy-Item README.md $dir
           Copy-Item models/*.tar.gz, models/*.onnx, models/README.md "$dir/models/"
           if (Test-Path docs/VBCABLE.md) {
@@ -146,7 +145,7 @@ jobs:
           **Before you run it:** install VB-CABLE (https://vb-cable.com, donationware by VB-Audio) and restart. ``docs/VBCABLE.md`` in the zip explains it.
 
           1. Unzip anywhere, keeping ``models\`` next to the exes.
-          2. Run ``cast-cli.exe doctor`` in a terminal to check the setup, then start ``Cast.exe``.
+          2. Run ``cast.exe doctor`` in a terminal to check the setup, then start ``CastApp.exe``.
           3. In Discord/OBS, pick **CABLE Output** as the microphone.
 
           SHA-256 checksums are in ``SHA256SUMS.txt``.

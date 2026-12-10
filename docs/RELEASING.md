@@ -19,9 +19,9 @@ Release. It never publishes anything: you publish by hand.
 4. Wait for the **release** workflow to finish (Actions tab, about 20 minutes).
 5. Open the repository's Releases page and check the draft:
    - it has `Cast-0.2.0-windows-x64.zip` and `SHA256SUMS.txt`;
-   - the zip unzips to `Cast.exe`, `cast-cli.exe`, `models\`, `README.md`, `docs\VBCABLE.md` and
+   - the zip unzips to `CastApp.exe`, `cast.exe`, `models\`, `README.md`, `docs\VBCABLE.md` and
      `THIRD-PARTY-NOTICES.txt`;
-   - `cast-cli.exe doctor` and `Cast.exe` run on a test PC.
+   - `cast.exe doctor` and `CastApp.exe` run on a test PC.
 6. Edit the notes if needed, then click **Publish release**.
 
 A manual run (Actions > release > Run workflow) builds version `0.0.0-dev+<short sha>` as a
@@ -29,8 +29,8 @@ draft pre-release tagged `v0.0.0-dev-<sha>`. Delete the draft when you're done w
 
 ## What's in the zip
 
-- `Cast.exe` (the app) and `cast-cli.exe` (the command line). Windows ignores case in file names,
-  so the CLI can't also be called `cast.exe` next to `Cast.exe`.
+- `CastApp.exe` (the app) and `cast.exe` (the command line). Windows ignores case in file names,
+  so the app can't be called `Cast.exe` next to `cast.exe`.
 - `models\` with the model files and `models\README.md`.
 - `README.md` and `docs\VBCABLE.md`.
 - `THIRD-PARTY-NOTICES.txt`, written by `.github/release/notices.ps1`. It covers:
@@ -52,7 +52,7 @@ draft pre-release tagged `v0.0.0-dev-<sha>`. Delete the draft when you're done w
   Start-menu entry and uninstaller.
 - **VB-CABLE in the installer:** only after VB-Audio replies to the permission email in
   `docs/VBCABLE.md`, and with their confirmed silent-install switches.
-- **Code signing:** sign `Cast.exe`, `cast-cli.exe` and the installer so SmartScreen doesn't warn.
+- **Code signing:** sign `CastApp.exe`, `cast.exe` and the installer so SmartScreen doesn't warn.
   Azure Artifact Signing or an OV/EV certificate works for apps. The own "Cast Mic" driver needs
   Microsoft attestation signing (`docs/DRIVER.md`).
 - **Updater:** the Tauri updater plugin, with a signing key and an update manifest attached to
