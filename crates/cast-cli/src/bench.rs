@@ -32,6 +32,12 @@ pub fn render(
     println!("  true peak:  {:.1} dBTP in, {:.1} dBTP out", true_peak_dbtp(&audio), true_peak_dbtp(&out));
     if engine != EngineKind::Off {
         println!("  AI ({engine}):  {:.1}% of one core", r.ai_real_time_factor() * 100.0);
+        println!(
+            "  smart idle: model skipped for {:.0}% of blocks, {:.2} model calls per block (idle {})",
+            r.idle_share() * 100.0,
+            r.model_calls_per_block(),
+            if params.idle.enabled { "on" } else { "off" }
+        );
     }
     println!("  chain:      {:.1}% of one core", r.chain_real_time_factor() * 100.0);
     Ok(())

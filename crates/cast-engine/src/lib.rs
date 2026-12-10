@@ -11,6 +11,7 @@ mod devices;
 mod dpdfnet;
 pub mod dnsmos;
 pub mod dsp;
+pub mod idle;
 mod engine;
 pub mod metrics;
 mod monitor;

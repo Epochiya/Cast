@@ -10,6 +10,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::ai::{self, AiReceiver, AiSender, AiThread, Block, FALLBACK_AFTER};
 use crate::devices::{find_device, pick_config};
 use crate::dsp::chain::{self, ChainControl, PreChain};
+use crate::idle::FloorTracker;
 use crate::monitor::{self, MonitorConfig, MonitorControl, MonitorTap};
 use crate::{ChainParams, EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
@@ -62,12 +63,14 @@ pub struct Engine {
 impl Engine {
     /// Apply new chain settings while running. Picked up at the next 10 ms block.
     pub fn set_params(&self, params: &ChainParams) {
+        self.stats.room_floor_db.store(params.room.floor_dbfs.unwrap_or(0.0));
         if let Ok(mut c) = self.chain.lock() {
             c.publish(params);
         }
         if let Some(ai) = &self.ai {
             ai.set_max_reduction(params.effective().denoise.max_reduction_db);
             ai.set_voices(params.voices.enabled);
+            ai.set_idle(params.idle.enabled, params.idle.after_ms);
         }
     }
 
@@ -109,6 +112,7 @@ impl Engine {
         let out_cfg: StreamConfig = out_sc.config();
 
         let stats = Arc::new(Stats::default());
+        stats.room_floor_db.store(params.room.floor_dbfs.unwrap_or(0.0));
         let (raw_tx, raw_rx) = RingBuffer::<Block>::new(RAW_QUEUE_BLOCKS);
         let target = (config.buffer_ms as usize * SAMPLE_RATE as usize / 1000)
             .clamp(BLOCK_SIZE / 2, RAW_QUEUE_BLOCKS * BLOCK_SIZE / 4);
@@ -120,6 +124,7 @@ impl Engine {
             let reduction = params.effective().denoise.max_reduction_db;
             let voices = params.voices.enabled;
             let (t, s, r) = ai::start(config.engine, config.models.clone(), reduction, voices, stats.clone())?;
+            t.set_idle(params.idle.enabled, params.idle.after_ms);
             (Some(t), Some(s), Some(r))
         };
 
@@ -212,11 +217,13 @@ struct InputSink {
     raw_tx: Producer<Block>,
     ai_tx: Option<AiSender>,
     stats: Arc<Stats>,
+    /// Auto-adapt: the room's noise floor vs the preset's scan (idle.rs). Raw blocks, before gain.
+    room: FloorTracker,
 }
 
 impl InputSink {
     fn new(raw_tx: Producer<Block>, ai_tx: Option<AiSender>, pre: Option<PreChain>, stats: Arc<Stats>) -> Self {
-        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, pre, raw_tx, ai_tx, stats }
+        Self { block: [0.0; BLOCK_SIZE], fill: 0, seq: 0, pre, raw_tx, ai_tx, stats, room: FloorTracker::new() }
     }
 
     fn write_interleaved<T>(&mut self, data: &[T], channels: usize)
@@ -240,6 +247,12 @@ impl InputSink {
     }
 
     fn send_block(&mut self) {
+        let floor = self.stats.room_floor_db.load();
+        self.room.set_preset_floor((floor != 0.0).then_some(floor));
+        let env = self.room.update(&self.block);
+        self.stats.env_changed.store(env.changed, Relaxed);
+        self.stats.env_floor_db.store(env.floor_db.unwrap_or(0.0));
+        self.stats.env_baseline_db.store(env.baseline_db.unwrap_or(0.0));
         if let Some(pre) = &mut self.pre {
             pre.process(&mut self.block);
         }

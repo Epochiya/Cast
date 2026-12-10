@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::denoise::{self, Denoiser};
 use crate::dsp::chain::{self, PostChain, PreChain, CHAIN_LATENCY_MS};
+use crate::idle::IdleGate;
 use crate::voices::{self, VoiceFilter};
 use crate::{ChainParams, EngineKind, Processor, Result, Stats, BLOCK_SIZE, SAMPLE_RATE};
 
@@ -17,6 +18,12 @@ pub struct Renderer {
     denoiser: Option<Box<dyn Denoiser>>,
     voices: Option<VoiceFilter>,
     post: PostChain,
+    /// Smart idle, as on the live AI thread.
+    gate: IdleGate,
+    idle_on: bool,
+    reduction_db: f32,
+    idle_blocks: u64,
+    model_calls: u64,
     pub stats: Arc<Stats>,
     ai_time: Duration,
     chain_time: Duration,
@@ -43,12 +50,19 @@ impl Renderer {
         } else {
             None
         };
+        let mut gate = IdleGate::new(engine.algorithmic_latency_ms());
+        gate.set_after_ms(params.idle.after_ms);
         Ok(Self {
             engine,
             pre,
             denoiser,
             voices,
             post,
+            gate,
+            idle_on: params.idle.enabled,
+            reduction_db: reduction,
+            idle_blocks: 0,
+            model_calls: 0,
             stats,
             ai_time: Duration::ZERO,
             chain_time: Duration::ZERO,
@@ -68,14 +82,21 @@ impl Renderer {
             self.pre.process(&mut block);
             let mut chain = t.elapsed();
             let t = Instant::now();
-            if let Some(d) = &mut self.denoiser {
-                let raw = block;
-                if d.process(&mut block).is_err() {
-                    block = raw;
-                }
-            }
-            if let Some(v) = &mut self.voices {
-                let _ = v.process(&mut block);
+            if self.denoiser.is_some() || self.voices.is_some() {
+                let (denoiser, voices) = (&mut self.denoiser, &mut self.voices);
+                let step = self.gate.process(&mut block, self.idle_on, self.reduction_db, |b| {
+                    if let Some(d) = denoiser.as_mut() {
+                        let raw = *b;
+                        if d.process(b).is_err() {
+                            *b = raw;
+                        }
+                    }
+                    if let Some(v) = voices.as_mut() {
+                        let _ = v.process(b);
+                    }
+                });
+                self.idle_blocks += step.idle as u64;
+                self.model_calls += step.model_calls as u64;
             }
             self.ai_time += t.elapsed();
             let t = Instant::now();
@@ -92,6 +113,16 @@ impl Renderer {
     /// Model time as a share of real time (1.0 = just keeping up on one core).
     pub fn ai_real_time_factor(&self) -> f64 {
         self.ai_time.as_secs_f64() / self.audio_seconds().max(1e-9)
+    }
+
+    /// Share of blocks the model was skipped for (smart idle), 0..1.
+    pub fn idle_share(&self) -> f64 {
+        self.idle_blocks as f64 / self.blocks.max(1) as f64
+    }
+
+    /// Model calls per block (1.0 without smart idle; pre-roll on waking counts too).
+    pub fn model_calls_per_block(&self) -> f64 {
+        self.model_calls as f64 / self.blocks.max(1) as f64
     }
 
     /// Chain (everything except the model) as a share of real time.
