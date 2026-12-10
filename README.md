@@ -7,7 +7,7 @@ real mic -> Cast engine (AI + DSP) -> virtual mic "Cast Mic" -> Discord / OBS / 
 ```
 
 Goal: sound like a podcast mic from any mic, with one scan and no knob-twiddling. 100% local, no account, no telemetry.
-The full plan is in [docs/SPEC.md](docs/SPEC.md).
+The full plan is in [docs/SPEC.md](docs/SPEC.md). **Using Cast:** see the [user guide](docs/USER_GUIDE.md).
 
 ## Status: build steps 1–4 done (engine, AI, DSP chain, test tools)
 
