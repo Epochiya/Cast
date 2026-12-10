@@ -16,6 +16,8 @@ export const setParams = (params) => invoke('set_params', { params });
 export const saveMyMic = (params, input) => invoke('save_my_mic', { params, input: input ?? null });
 export const scanInfo = () => invoke('scan_info');
 export const scan = (input, base) => invoke('scan', { input: input ?? null, base });
+export const previewPlay = (processed) => invoke('preview_play', { processed });
+export const previewStop = () => invoke('preview_stop');
 
 /** Subscribe to an event; returns a function that unsubscribes. */
 export function on(event, handler) {

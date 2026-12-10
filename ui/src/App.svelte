@@ -5,7 +5,7 @@
   import Scan from './lib/Scan.svelte';
   import Results from './lib/Results.svelte';
 
-  const DEFAULTS = { input: '', output: '', engine: 'dfn3', presetId: 'podcast', intensity: 'balanced' };
+  const DEFAULTS = { input: '', output: '', engine: 'dfn3', presetId: 'podcast', intensity: 'balanced', voices: false };
   const HISTORY = 240; // ~8 s of meter history at 30 updates/s
 
   function loadSettings() {
@@ -37,7 +37,7 @@
 
   let params = $derived.by(() => {
     const p = presetList.find((x) => x.id === settings.presetId) ?? presetList.find((x) => x.id === 'podcast');
-    return p ? { ...p.params, intensity: settings.intensity } : null;
+    return p ? { ...p.params, intensity: settings.intensity, voices: { enabled: settings.voices } } : null;
   });
 
   $effect(() => {

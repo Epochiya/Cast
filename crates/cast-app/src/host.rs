@@ -11,7 +11,7 @@ use std::time::Duration;
 use cast_engine::scan::{self, ScanReport, SCAN_SCRIPT, SILENCE_SECS, SPEECH_SECS};
 use cast_engine::{find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, StatsSnapshot, PRESET_NAMES};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 enum Cmd {
     Start { config: EngineConfig, params: ChainParams, reply: Sender<Result<EngineInfo, String>> },
@@ -133,7 +133,7 @@ fn engine_thread(app: AppHandle, rx: Receiver<Cmd>) {
 }
 
 /// `models` next to the running exe (same place as the CLI).
-fn models_dir() -> PathBuf {
+pub(crate) fn models_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("models")))
@@ -302,6 +302,10 @@ pub fn scan(app: AppHandle, input: Option<String>, base: ChainParams) {
                 let cut = ((SILENCE_SECS * 48_000.0) as usize).min(audio.len());
                 let mut report = scan::analyze(&audio[..cut], &audio[cut..], &base);
                 scan::add_system_checks(&mut report, input.as_deref());
+                // Keep the speech for the A/B preview on the Results screen.
+                if report.speech_found {
+                    app.state::<crate::preview_host::Preview>().set_clip(audio[cut..].to_vec(), report.params);
+                }
                 ScanDone { report: Some(report), error: None }
             }
             Err(e) => ScanDone { report: None, error: Some(e.to_string()) },

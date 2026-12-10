@@ -139,6 +139,13 @@
         </select>
         <small>{engineHint}{running ? ' · turn off to change' : ''}</small>
       </label>
+      <label class="toggle">
+        <input type="checkbox" bind:checked={settings.voices} />
+        <span>
+          Remove other voices
+          <small>Turns down people talking near you. Adds 13 ms; your voice above 8 kHz follows it.</small>
+        </span>
+      </label>
       <button class="btn primary scan" onclick={onScan}>Scan my mic</button>
     </div>
 
@@ -358,6 +365,24 @@
   }
   .scan {
     width: 100%;
+  }
+  .toggle {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .toggle input {
+    margin-top: 3px;
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+  }
+  .toggle small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
   }
   .tiny {
     height: 26px;
