@@ -39,8 +39,12 @@ Goal: sound like a podcast mic from any mic, with one scan and zero knob-twiddli
   ship the winner as default.
 - Candidate: DPDFNet (check license first).
 - Optional "Other voices" mode: Hush (background-speaker suppression; 16 kHz, so only enable when the user wants it, then run bandwidth extension after it).
+  Built in step 6 from [pulp-vision/Hush](https://github.com/pulp-vision/Hush) (Apache-2.0; the
+  Hugging Face page `Aliados/hush` is not public). It runs on 0-8 kHz; the band above follows its
+  gain, so the voice stays full band. Adds 13 ms (10 ms model + 3 ms resampling).
 - Bandwidth extension: BBWEXNet (16 kHz -> 48 kHz). Auto-enabled when the scan detects a band-limited mic
-  (headset/Bluetooth/laptop).
+  (headset/Bluetooth/laptop). Blocked (2026-12-09): the BBWEXNet repo is a demo page only, with no
+  weights and no license; needs another model.
 
 ## 4. Mic Scan (the "Podcast Clear" magic)
 Steps (~30 s): 8 s silence -> 15–20 s reading an on-screen script -> results.

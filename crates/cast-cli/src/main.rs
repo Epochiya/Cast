@@ -460,7 +460,7 @@ impl LatencyAverage {
     fn add(&mut self, s: &StatsSnapshot) {
         self.input += s.input_latency_ms;
         self.queue += s.buffered_ms;
-        self.model += s.engine.algorithmic_latency_ms();
+        self.model += s.engine.algorithmic_latency_ms() + s.voices_latency_ms;
         self.output += s.output_latency_ms;
         self.n += 1;
     }
