@@ -82,6 +82,16 @@ pub struct Denoise {
     pub max_reduction_db: f32,
 }
 
+/// Stage 4: other-voices suppression (Hush, on the AI thread after the denoiser). Opt-in: it
+/// adds 13 ms, and its model only hears up to 8 kHz (the band above follows its gain). Its
+/// strength follows `denoise.max_reduction_db`. Also works with the engine `off` (Hush is a
+/// denoiser too), but live it must be on at start then; otherwise it can be switched any time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Voices {
+    pub enabled: bool,
+}
+
 /// Stage 7: soft downward expander (turns the gaps between words down, never chops).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -190,6 +200,7 @@ pub struct ChainParams {
     pub highpass: Highpass,
     pub hum: Hum,
     pub denoise: Denoise,
+    pub voices: Voices,
     pub expander: Expander,
     pub plosive: Plosive,
     pub eq: Eq,
@@ -278,6 +289,7 @@ impl Default for ChainParams {
             highpass: Highpass::default(),
             hum: Hum::default(),
             denoise: Denoise::default(),
+            voices: Voices::default(),
             expander: Expander::default(),
             plosive: Plosive::default(),
             eq: Eq::default(),
@@ -422,6 +434,9 @@ mod tests {
         assert_eq!(p.compressor.ratio, 5.0);
         assert_eq!(p.compressor.threshold_db, Compressor::default().threshold_db);
         assert_eq!(p.limiter, Limiter::default());
+        assert!(!p.voices.enabled, "voice suppression is opt-in");
+        let v = ChainParams::from_json(r#"{ "voices": { "enabled": true } }"#).unwrap();
+        assert!(v.voices.enabled);
         assert!(ChainParams::from_json("{ not json").is_err());
     }
 
