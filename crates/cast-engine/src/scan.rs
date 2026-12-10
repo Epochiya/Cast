@@ -29,6 +29,20 @@ so far it's still squeaking. Honestly, that's fine by me.";
 
 /// Speech peak level the input gain aims for (stage 1 of the spec).
 const TARGET_PEAK_DBFS: f32 = -12.0;
+/// Below this the mic is sending exact zeros (muted), not a real room.
+const DIGITAL_SILENCE_DBFS: f32 = -120.0;
+
+/// Voice this far above the background or more: clean enough to judge tone and room.
+const CLEAN_SNR_DB: f32 = 20.0;
+
+fn snr_ok(snr: f32) -> bool {
+    snr >= CLEAN_SNR_DB
+}
+
+/// A 10 ms frame counts as talking when it is this far above the noise floor.
+const SPEECH_ABOVE_FLOOR_DB: f32 = 10.0;
+/// Fewer talking frames than this (2 s) and the scan can't judge the voice.
+const MIN_SPEECH_FRAMES: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,8 +88,10 @@ impl Grade {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Grades {
     pub noise: Grade,
-    pub room: Grade,
-    pub tone: Grade,
+    /// None when there was not enough clean speech to hear the room.
+    pub room: Option<Grade>,
+    /// None when the take was too noisy to judge tone.
+    pub tone: Option<Grade>,
     pub level: Grade,
     pub mic: Grade,
     pub overall: Grade,
@@ -107,14 +123,18 @@ pub struct ScanReport {
     /// Speech level above the noise floor.
     pub snr_db: f32,
     pub clipping: bool,
-    pub tone: ToneDeviation,
+    /// None when the take was too noisy to judge tone (see `CLEAN_SNR_DB`).
+    pub tone: Option<ToneDeviation>,
     /// Typical sibilance band peak (5.5-10 kHz), before any gain.
     pub sibilance_dbfs: f32,
     pub plosives_per_min: f32,
     /// Estimated reverb time from how fast the room dies away after words, seconds.
     pub reverb_s: Option<f32>,
     pub mic_guess: String,
-    pub grades: Grades,
+    /// False when the scan heard too little speech to judge the voice; then `grades` is None,
+    /// `params` is the base preset unchanged, and `tips` says what to do.
+    pub speech_found: bool,
+    pub grades: Option<Grades>,
     /// "What Cast did", in plain words.
     pub actions: Vec<String>,
     /// Physical fixes software cannot do.
@@ -203,11 +223,11 @@ fn db(x: f64) -> f32 {
 }
 
 fn frame_rms_db(x: &[f32]) -> Vec<f32> {
-    x.chunks_exact(FRAME).map(|f| db(f.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / FRAME as f64)).collect()
+    x.as_chunks::<FRAME>().0.iter().map(|f| db(f.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / FRAME as f64)).collect()
 }
 
 fn frame_peak_db(x: &[f32]) -> Vec<f32> {
-    x.chunks_exact(FRAME).map(|f| 20.0 * f.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-10).log10()).collect()
+    x.as_chunks::<FRAME>().0.iter().map(|f| 20.0 * f.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-10).log10()).collect()
 }
 
 fn percentile(v: &[f32], p: f32) -> f32 {
@@ -257,7 +277,12 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
     };
     let quiet = trim(silence);
     let quiet_frames = frame_rms_db(&quiet);
-    let noise_floor = percentile(&quiet_frames, 0.5);
+    // People cough, type or start talking during the "quiet" part. So the floor is the lower of
+    // the quiet part's median and the quietest 10% of the whole recording. (A real Fantech clip
+    // with talking in the first seconds put the floor at the speaking level before this.)
+    let speech_rms = frame_rms_db(speech);
+    let all_frames: Vec<f32> = quiet_frames.iter().chain(&speech_rms).copied().collect();
+    let noise_floor = percentile(&quiet_frames, 0.5).min(percentile(&all_frames, 0.1));
     let noise_spread = percentile(&quiet_frames, 0.95) - noise_floor;
     let noise_kind = if noise_spread > 10.0 {
         NoiseKind::Bursty
@@ -284,9 +309,9 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
     let rumble = quiet_spec.density_db(20.0, 80.0) > quiet_spec.density_db(150.0, 400.0) + 10.0 && rumble_level > -75.0;
 
     // Speech: frames clearly above the noise floor.
-    let speech_rms = frame_rms_db(speech);
     let speech_peaks = frame_peak_db(speech);
-    let talking: Vec<usize> = (0..speech_rms.len()).filter(|&i| speech_rms[i] > noise_floor + 12.0).collect();
+    let talking: Vec<usize> = (0..speech_rms.len()).filter(|&i| speech_rms[i] > noise_floor + SPEECH_ABOVE_FLOOR_DB).collect();
+    let speech_found = talking.len() >= MIN_SPEECH_FRAMES;
     let talk_rms: Vec<f32> = talking.iter().map(|&i| speech_rms[i]).collect();
     let talk_peaks: Vec<f32> = talking.iter().map(|&i| speech_peaks[i]).collect();
     let speech_peak = percentile(&talk_peaks, 0.95);
@@ -306,17 +331,24 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
         .unwrap_or(250.0);
     let band_limited = speech_spec.density_db(8500.0, 12_000.0) < reference_density - 55.0;
 
-    // Tone vs the reference curve (relative to the 1 kHz band).
-    let one_k = third_octave_db(&speech_spec, 1000.0);
-    let dev = |i: usize| third_octave_db(&speech_spec, REFERENCE[i].0) - one_k - REFERENCE[i].1;
-    let tone = ToneDeviation {
-        boom: dev(0),
-        mud: dev(1),
-        boxy: dev(2),
-        harsh: dev(3),
-        // A band-limited mic has no air to fix; don't report the gap as a tone problem.
-        air: if band_limited { 0.0 } else { dev(4) },
-    };
+    // Tone vs the reference curve. Only judged on a clean take: with typing or a loud room the
+    // "talking" frames carry noise too (a real Fantech clip at 15 dB SNR with typing came out
+    // -8 to -23 dB in every band). Deviations are centred on their median, so the result is the
+    // voice's *shape*: a mic that is simply quieter overall, or an off anchor, is not "fixed".
+    let tone = (snr_ok(snr) && noise_kind != NoiseKind::Bursty).then(|| {
+        let one_k = third_octave_db(&speech_spec, 1000.0);
+        let raw: Vec<f32> = REFERENCE.iter().map(|(hz, r)| third_octave_db(&speech_spec, *hz) - one_k - r).collect();
+        // A band-limited mic has no air to fix; leave that band out of the shape.
+        let used = if band_limited { &raw[..4] } else { &raw[..] };
+        let centre = percentile(used, 0.5);
+        ToneDeviation {
+            boom: raw[0] - centre,
+            mud: raw[1] - centre,
+            boxy: raw[2] - centre,
+            harsh: raw[3] - centre,
+            air: if band_limited { 0.0 } else { raw[4] - centre },
+        }
+    });
 
     // Sibilance: typical peak of the 5.5-10 kHz band while talking.
     let hi = {
@@ -366,7 +398,7 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
             slopes.push(per_frame * 100.0);
         }
     }
-    let reverb_s = (slopes.len() >= 5 && snr > 20.0).then(|| {
+    let reverb_s = (slopes.len() >= 5 && snr_ok(snr)).then(|| {
         let s = percentile(&slopes, 0.5);
         (60.0 / -s).clamp(0.05, 3.0)
     });
@@ -397,7 +429,8 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
         plosives_per_min,
         reverb_s,
         mic_guess,
-        grades: Grades { noise: Grade::C, room: Grade::C, tone: Grade::C, level: Grade::C, mic: Grade::C, overall: Grade::C },
+        speech_found,
+        grades: None,
         actions: Vec::new(),
         tips: Vec::new(),
         params: *base,
@@ -408,12 +441,30 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
 
 /// Turn the measurements into grades, a preset, and plain-words explanations.
 fn decide(r: &mut ScanReport, base: &ChainParams) {
+    if !r.speech_found {
+        // Changing anything from too little speech would be guessing. Keep the base preset.
+        r.params = *base;
+        r.grades = None;
+        r.actions = Vec::new();
+        r.tips = vec![if r.noise_floor_dbfs < DIGITAL_SILENCE_DBFS {
+            // A real room never measures this low: the mic is sending exact zeros.
+            "Your mic is sending complete silence, so it is muted somewhere. Check the mute button on \
+             the headset or its cable, that the mic isn't muted or at 0 in Windows Sound settings, and \
+             that Settings > Privacy & security > Microphone lets desktop apps use it. Then scan again."
+                .into()
+        } else {
+            "Cast couldn't hear enough speech to judge your voice. Check that the right mic is selected, \
+             read the text aloud at your normal distance, then scan again."
+                .into()
+        }];
+        return;
+    }
     let mut p = *base;
     let mut did = Vec::new();
     let mut tips = Vec::new();
 
     // Stage 1: level.
-    let gain = if talking_found(r) { (TARGET_PEAK_DBFS - r.speech_peak_dbfs).clamp(-12.0, 24.0) } else { 0.0 };
+    let gain = (TARGET_PEAK_DBFS - r.speech_peak_dbfs).clamp(-12.0, 24.0);
     let gain = (gain * 2.0).round() / 2.0;
     p.input_gain_db = gain;
     if gain.abs() >= 1.0 {
@@ -475,26 +526,41 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
     p.expander.threshold_db = (r.noise_floor_dbfs + gain + 6.0).clamp(-60.0, -35.0);
 
     // Stage 9: gentle tone correction (half the deviation, only past 3 dB, capped at 4 dB).
-    let fix = |dev: f32| if dev.abs() > 3.0 { (-dev * 0.5).clamp(-4.0, 4.0) } else { 0.0 };
-    p.eq.boom_db = fix(r.tone.boom);
-    p.eq.mud_db = fix(r.tone.mud);
-    p.eq.box_db = fix(r.tone.boxy);
-    p.eq.harsh_db = fix(r.tone.harsh);
-    p.eq.air_db = if r.band_limited { 0.0 } else { fix(r.tone.air) };
-    for (name, v) in [("boomy", p.eq.boom_db), ("muddy", p.eq.mud_db), ("boxy", p.eq.box_db), ("harsh", p.eq.harsh_db)] {
-        if v < 0.0 {
-            did.push(format!("Tamed a {name} tone ({v:.1} dB)"));
-        } else if v > 0.0 {
-            did.push(format!("Filled in a thin spot where voices usually sound {name} (+{v:.1} dB)"));
+    match &r.tone {
+        None => {
+            p.eq.boom_db = 0.0;
+            p.eq.mud_db = 0.0;
+            p.eq.box_db = 0.0;
+            p.eq.harsh_db = 0.0;
+            p.eq.air_db = 0.0;
+            did.push("Left the tone alone: too much background noise in the scan to judge it fairly".into());
         }
-    }
-    if p.eq.air_db > 0.0 {
-        did.push(format!("Added some air to a dull-sounding mic (+{:.1} dB)", p.eq.air_db));
-    } else if p.eq.air_db < 0.0 {
-        did.push(format!("Softened an overly bright top end ({:.1} dB)", p.eq.air_db));
-    }
-    if r.tone.boom > 6.0 {
-        tips.push("Your voice is boomy: you may be very close to the mic. Backing off a few centimetres evens it out.".into());
+        Some(t) => {
+            let fix = |dev: f32| if dev.abs() > 3.0 { (-dev * 0.5).clamp(-4.0, 4.0) } else { 0.0 };
+            p.eq.boom_db = fix(t.boom);
+            p.eq.mud_db = fix(t.mud);
+            p.eq.box_db = fix(t.boxy);
+            p.eq.harsh_db = fix(t.harsh);
+            p.eq.air_db = if r.band_limited { 0.0 } else { fix(t.air) };
+            // (band, what too much sounds like, what too little sounds like, value)
+            let bands = [
+                ("the low body around 150 Hz", "boomy", "thin", p.eq.boom_db),
+                ("the lower mids around 300 Hz", "muddy", "hollow", p.eq.mud_db),
+                ("the mids around 800 Hz", "boxy", "scooped", p.eq.box_db),
+                ("the presence around 3.5 kHz", "harsh", "distant", p.eq.harsh_db),
+                ("the air above 10 kHz", "hissy", "dull", p.eq.air_db),
+            ];
+            for (band, too_much, too_little, v) in bands {
+                if v < 0.0 {
+                    did.push(format!("Lowered {band} ({v:.1} dB): your voice was {too_much} there"));
+                } else if v > 0.0 {
+                    did.push(format!("Lifted {band} (+{v:.1} dB): your voice was {too_little} there"));
+                }
+            }
+            if t.boom > 6.0 {
+                tips.push("Your voice is boomy: you may be very close to the mic. Backing off a few centimetres evens it out.".into());
+            }
+        }
     }
 
     // Stage 10: de-esser starts a little under your typical sibilance (after the gain).
@@ -528,20 +594,21 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         s if s >= 12.0 => Grade::D,
         _ => Grade::F,
     };
-    let room = match r.reverb_s {
-        None => Grade::B,
-        Some(t) if t < 0.3 => Grade::A,
-        Some(t) if t < 0.5 => Grade::B,
-        Some(t) if t < 0.8 => Grade::C,
-        Some(_) => Grade::D,
-    };
-    let worst_tone = [r.tone.boom, r.tone.mud, r.tone.boxy, r.tone.harsh, r.tone.air].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    let tone = match worst_tone {
-        t if t < 3.0 => Grade::A,
-        t if t < 6.0 => Grade::B,
-        t if t < 9.0 => Grade::C,
+    let room = r.reverb_s.map(|t| match t {
+        t if t < 0.3 => Grade::A,
+        t if t < 0.5 => Grade::B,
+        t if t < 0.8 => Grade::C,
         _ => Grade::D,
-    };
+    });
+    let tone = r.tone.map(|t| {
+        let worst = [t.boom, t.mud, t.boxy, t.harsh, t.air].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        match worst {
+            w if w < 3.0 => Grade::A,
+            w if w < 6.0 => Grade::B,
+            w if w < 9.0 => Grade::C,
+            _ => Grade::D,
+        }
+    });
     let level = if r.clipping {
         Grade::D
     } else {
@@ -558,16 +625,14 @@ fn decide(r: &mut ScanReport, base: &ChainParams) {
         b if b >= 7_500.0 => Grade::C,
         _ => Grade::D,
     };
-    let overall = Grade::from_points([noise, room, tone, level, mic].iter().map(|g| g.points()).sum::<f32>() / 5.0);
+    // Average over the areas that were actually graded.
+    let graded: Vec<Grade> = [Some(noise), room, tone, Some(level), Some(mic)].into_iter().flatten().collect();
+    let overall = Grade::from_points(graded.iter().map(|g| g.points()).sum::<f32>() / graded.len() as f32);
 
-    r.grades = Grades { noise, room, tone, level, mic, overall };
+    r.grades = Some(Grades { noise, room, tone, level, mic, overall });
     r.params = p;
     r.actions = did;
     r.tips = tips;
-}
-
-fn talking_found(r: &ScanReport) -> bool {
-    r.speech_peak_dbfs > -100.0 && r.snr_db > 6.0
 }
 
 #[cfg(test)]
@@ -672,7 +737,7 @@ mod tests {
         let r = analyze(&silence, &speech, &base());
         assert!(r.snr_db < 25.0, "{}", r.snr_db);
         assert_eq!(r.params.denoise.max_reduction_db, 45.0);
-        assert!(matches!(r.grades.noise, Grade::C | Grade::D | Grade::F));
+        assert!(matches!(r.grades.unwrap().noise, Grade::C | Grade::D | Grade::F));
     }
 
     #[test]
@@ -685,8 +750,58 @@ mod tests {
                 *s += 0.05;
             }
         }
-        let r = analyze(&silence, &voice(0.2, 18.0, &mut seed), &base());
+        // Real background under the speech too, so the floor is the room, not digital silence.
+        let mut speech = voice(0.2, 18.0, &mut seed);
+        speech.iter_mut().zip(noise(&mut seed, 0.0003, (18.0 * FS) as usize)).for_each(|(s, n)| *s += n);
+        let r = analyze(&silence, &speech, &base());
         assert_eq!(r.noise_kind, NoiseKind::Bursty);
+        // The same room without the typing is not bursty.
+        let calm = noise(&mut seed, 0.0003, (8.0 * FS) as usize);
+        assert_ne!(analyze(&calm, &speech, &base()).noise_kind, NoiseKind::Bursty);
+    }
+
+    #[test]
+    fn talking_during_the_quiet_part_does_not_fool_the_floor() {
+        // Like the real Fantech clip: true floor ~-60 dB, but the "quiet" window has talking in it.
+        let mut seed = 8;
+        let floor = 0.0017; // uniform +-0.0017 -> about -60 dBFS RMS
+        let mut silence = noise(&mut seed, floor, (8.0 * FS) as usize);
+        let early_words = voice(0.05, 6.0, &mut seed);
+        silence[(1.0 * FS) as usize..(7.0 * FS) as usize]
+            .iter_mut()
+            .zip(&early_words)
+            .for_each(|(s, v)| *s += v);
+        let mut speech = voice(0.05, 18.0, &mut seed);
+        speech.iter_mut().zip(noise(&mut seed, floor, (18.0 * FS) as usize)).for_each(|(s, n)| *s += n);
+        let r = analyze(&silence, &speech, &base());
+        assert!(r.noise_floor_dbfs < -55.0, "floor {} should be the room, not the talking", r.noise_floor_dbfs);
+        assert!(r.speech_found);
+        assert!(r.snr_db > 15.0, "{}", r.snr_db);
+        assert!(r.params.input_gain_db > 6.0);
+    }
+
+    #[test]
+    fn no_speech_gives_an_honest_answer_and_changes_nothing() {
+        let mut seed = 10;
+        let silence = noise(&mut seed, 0.001, (8.0 * FS) as usize);
+        let speech = noise(&mut seed, 0.001, (18.0 * FS) as usize);
+        let r = analyze(&silence, &speech, &base());
+        assert!(!r.speech_found);
+        assert!(r.grades.is_none());
+        assert_eq!(r.params, base());
+        assert!(r.actions.is_empty());
+        assert!(r.tips[0].contains("couldn't hear enough speech"));
+    }
+
+    #[test]
+    fn a_muted_mic_is_called_out_as_muted() {
+        let r = analyze(&vec![0.0; (8.0 * FS) as usize], &vec![0.0; (18.0 * FS) as usize], &base());
+        assert!(!r.speech_found);
+        assert!(r.tips[0].contains("muted"), "{}", r.tips[0]);
+        // Quiet but real noise is not "muted".
+        let mut seed = 11;
+        let r = analyze(&noise(&mut seed, 0.0001, (8.0 * FS) as usize), &noise(&mut seed, 0.0001, (18.0 * FS) as usize), &base());
+        assert!(!r.tips[0].contains("muted"));
     }
 
     #[test]

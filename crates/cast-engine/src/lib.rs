@@ -13,11 +13,14 @@ pub mod dsp;
 mod engine;
 pub mod metrics;
 pub mod offline;
+pub mod profiles;
 mod processor;
 mod resample;
 pub mod scan;
 mod stats;
 mod voices;
+#[cfg(windows)]
+pub mod winaudio;
 
 pub use denoise::{DeepFilter, Denoiser, EngineKind, RnNoise};
 pub use devices::{find_virtual_output, list_devices, DeviceInfo};

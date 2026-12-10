@@ -20,3 +20,17 @@ tract-core = "=0.21.4"
 tract-hir = "=0.21.4"
 tract-onnx = "=0.21.4"
 tract-pulse = "=0.21.4"
+
+# Same version cpal 0.15.3 uses, so there's one copy; these features add to cpal's.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

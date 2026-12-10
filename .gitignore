@@ -4,3 +4,8 @@
 *.wav
 !tests/**/*.wav
 /models/*.onnx
+/ui/node_modules
+/ui/dist
+/crates/cast-app/gen
+/crates/cast-app/icons/*
+!/crates/cast-app/icons/source.png

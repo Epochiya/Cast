@@ -1,4 +1,6 @@
 mod bench;
+mod devices_cmd;
+mod profiles_cmd;
 mod scan_cmd;
 mod wav;
 
@@ -28,6 +30,10 @@ struct Cli {
 enum Command {
     /// List audio inputs and outputs.
     List,
+    /// Developer view: mics with their Windows enhancements state and the apps using them; --watch for changes.
+    Devices(devices_cmd::DevicesArgs),
+    /// Per-app presets and per-mic profiles used by `cast run --auto`; no arguments lists them.
+    Profiles(profiles_cmd::ProfilesArgs),
     /// List the built-in presets, or print one as JSON to start your own:
     /// `cast presets podcast > my.json`, then `cast run --preset my.json`.
     Presets {
@@ -61,6 +67,9 @@ enum Command {
         /// Stop after this many seconds instead of waiting for Enter.
         #[arg(short, long)]
         seconds: Option<u64>,
+        /// Switch presets by app and mic from `cast profiles` (app rule, then mic profile, then fallback).
+        #[arg(long)]
+        auto: bool,
     },
     /// Mic Scan: ~8 s of quiet, then read a short text; grades your setup and saves a tuned preset.
     Scan {
@@ -150,14 +159,17 @@ struct RunArgs {
     models: Option<PathBuf>,
     buffer_ms: u32,
     seconds: Option<u64>,
+    auto: bool,
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::List => list(),
+        Command::Devices(args) => devices_cmd::run(args),
+        Command::Profiles(args) => profiles_cmd::run(args),
         Command::Presets { name } => presets(name),
-        Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds } => {
-            run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds })
+        Command::Run { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto } => {
+            run(RunArgs { input, output, engine, preset, intensity, models, buffer_ms, seconds, auto })
         }
         Command::Scan { input, file, silence_secs, preset, save, json } => load_preset(&preset).and_then(|(base, _)| {
             let save = save.unwrap_or_else(|| default_models_dir().with_file_name("my-mic.json"));
@@ -314,6 +326,7 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
     let mut chain = ChainTotals::default();
     let mut last = engine.stats.snapshot();
     let mut tick = 0u32;
+    let mut auto = args.auto.then(|| profiles_cmd::Auto::new(&engine, config.input.as_deref(), args.intensity));
     while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| started.elapsed() < d) {
         thread::sleep(Duration::from_millis(100));
         tick += 1;
@@ -344,6 +357,9 @@ fn run(args: RunArgs) -> cast_engine::Result<()> {
                     Err(e) => println!("\rkept previous settings: {e}"),
                 }
             }
+        }
+        if let Some(a) = &mut auto {
+            a.tick(&engine);
         }
 
         print!("\r{}", meter_line(&last));
@@ -408,7 +424,7 @@ impl LatencyAverage {
     fn add(&mut self, s: &StatsSnapshot) {
         self.input += s.input_latency_ms;
         self.queue += s.buffered_ms;
-        self.model += s.engine.algorithmic_latency_ms();
+        self.model += s.engine.algorithmic_latency_ms() + s.voices_latency_ms;
         self.output += s.output_latency_ms;
         self.n += 1;
     }
