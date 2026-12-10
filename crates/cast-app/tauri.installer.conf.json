@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "CastApp",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Cast",
+    "shortDescription": "Cast mic enhancer",
+    "externalBin": ["binaries/cast"],
+    "resources": {
+      "../../models/*.tar.gz": "models/",
+      "../../models/*.onnx": "models/",
+      "../../models/README.md": "models/README.md",
+      "../../docs/VBCABLE.md": "docs/VBCABLE.md",
+      "../../README.md": "README.md"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerHooks": "installer-hooks.nsh"
+      }
+    }
+  }
+}

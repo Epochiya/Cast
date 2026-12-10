@@ -9,3 +9,5 @@
 /crates/cast-app/gen
 /crates/cast-app/icons/*
 !/crates/cast-app/icons/source.png
+/out
+/crates/cast-app/binaries

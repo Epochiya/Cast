@@ -46,9 +46,11 @@ jobs:
           }
           # '+' is not safe in release asset names; the version inside stays exact.
           $file = "Cast-$($version -replace '\+', '-')-windows-x64.zip"
+          $setup = $file -replace '\.zip$', '-setup.exe'
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "file=$file" >> $env:GITHUB_OUTPUT
+          "setup=$setup" >> $env:GITHUB_OUTPUT
           "prerelease=$($prerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
           Write-Host "version $version, tag $tag, file $file, prerelease $prerelease"
 
@@ -111,15 +113,44 @@ jobs:
           ./.github/release/notices.ps1 -OutFile "$dir/THIRD-PARTY-NOTICES.txt"
           $zip = "out/${{ steps.version.outputs.file }}"
           Compress-Archive -Path "$dir/*" -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  ${{ steps.version.outputs.file }}" | Set-Content -Encoding ascii out/SHA256SUMS.txt
-          Get-Content out/SHA256SUMS.txt
           Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+      # NSIS installer (Tauri bundler). The bundle settings live in tauri.installer.conf.json and
+      # are merged in only here: they point at the CLI and the models, which tauri-build checks
+      # exist, so in tauri.conf.json they would break every plain `cargo build`.
+      - name: Build installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force crates/cast-app/binaries | Out-Null
+          # Tauri's sidecar naming: installed next to the app as cast.exe.
+          Copy-Item target/release/cast.exe crates/cast-app/binaries/cast-x86_64-pc-windows-msvc.exe
+          $conf = Get-Content crates/cast-app/tauri.installer.conf.json -Raw | ConvertFrom-Json -AsHashtable
+          $conf.bundle.resources['../../out/pkg/THIRD-PARTY-NOTICES.txt'] = 'THIRD-PARTY-NOTICES.txt'
+          $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 out/tauri.installer.json
+          Push-Location crates/cast-app
+          ../../ui/node_modules/.bin/tauri.cmd build --ci --bundles nsis --config ../../out/tauri.installer.json -- --locked
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { Write-Error 'no installer produced'; exit 1 }
+          Copy-Item $setup.FullName "out/${{ steps.version.outputs.setup }}"
+          Write-Host "Installer contents (7-Zip):"
+          7z l "out/${{ steps.version.outputs.setup }}"
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Push-Location out
+          Get-ChildItem *.zip, *-setup.exe | ForEach-Object {
+            "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          Pop-Location
       - uses: actions/upload-artifact@v5
         with:
           name: release-package
           path: |
             out/*.zip
+            out/*-setup.exe
             out/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -131,25 +162,27 @@ jobs:
           $tag = '${{ steps.version.outputs.tag }}'
           $version = '${{ steps.version.outputs.version }}'
           $zip = "out/${{ steps.version.outputs.file }}"
+          $setup = "out/${{ steps.version.outputs.setup }}"
           $existing = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
           if ($existing) {
             if (-not $existing.isDraft) { Write-Error "Release $tag is already published; not touching it."; exit 1 }
-            gh release upload $tag $zip out/SHA256SUMS.txt --clobber
+            gh release upload $tag $zip $setup out/SHA256SUMS.txt --clobber
             if ($LASTEXITCODE) { exit 1 }
             exit 0
           }
           @"
           Cast $version for Windows 10/11 x64. Built from ${{ github.sha }}.
 
-          **Before you run it:** install VB-CABLE (https://vb-cable.com, donationware by VB-Audio) and restart. ``docs/VBCABLE.md`` in the zip explains it.
+          **Before you run it:** install VB-CABLE (https://vb-cable.com, donationware by VB-Audio) and restart. ``docs/VBCABLE.md`` explains it.
 
-          1. Unzip anywhere, keeping ``models\`` next to the exes.
-          2. Run ``cast.exe doctor`` in a terminal to check the setup, then start ``CastApp.exe``.
-          3. In Discord/OBS, pick **CABLE Output** as the microphone.
+          - **Installer** (``*-setup.exe``): installs for your user only (no admin), with a Start-menu entry "Cast". It is not code-signed yet, so Windows SmartScreen warns: choose More info > Run anyway.
+          - **Zip:** unzip anywhere, keeping ``models\`` next to the exes.
+
+          Then run ``cast.exe doctor`` in a terminal to check the setup, start Cast, and in Discord/OBS pick **CABLE Output** as the microphone.
 
           SHA-256 checksums are in ``SHA256SUMS.txt``.
           "@ | Set-Content -Encoding utf8 out/notes.md
           $flags = @('--draft', '--title', "Cast $version", '--notes-file', 'out/notes.md', '--target', $env:GITHUB_SHA)
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
-          gh release create $tag $zip out/SHA256SUMS.txt @flags
+          gh release create $tag $zip $setup out/SHA256SUMS.txt @flags
           if ($LASTEXITCODE) { exit 1 }
