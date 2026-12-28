@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Cast's five waveform bars in purple glass. On a 64-unit grid, so they stay sharp at 16 px. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="64" x2="0" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c9a6ff"/><stop offset=".45" stop-color="#9757ff"/><stop offset="1" stop-color="#5a1fd6"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".38" stop-color="#fff" stop-opacity=".08"/><stop offset=".7" stop-color="#2a0a80" stop-opacity="0"/><stop offset="1" stop-color="#2a0a80" stop-opacity=".38"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".4" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#e2ccff" stop-opacity=".7"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g><rect x="64" y="384" width="128" height="256" rx="64" fill="url(#body)" fill-opacity=".93"/><rect x="64" y="384" width="128" height="256" rx="64" fill="url(#side)"/><rect x="69" y="389" width="118" height="246" rx="59" fill="none" stroke="url(#rim)" stroke-width="10"/><rect x="92" y="412" width="30" height="115" rx="15" fill="url(#shine)"/></g>
+  <g><rect x="256" y="192" width="128" height="640" rx="64" fill="url(#body)" fill-opacity=".93"/><rect x="256" y="192" width="128" height="640" rx="64" fill="url(#side)"/><rect x="261" y="197" width="118" height="630" rx="59" fill="none" stroke="url(#rim)" stroke-width="10"/><rect x="284" y="220" width="30" height="288" rx="15" fill="url(#shine)"/></g>
+  <g><rect x="448" y="64" width="128" height="896" rx="64" fill="url(#body)" fill-opacity=".93"/><rect x="448" y="64" width="128" height="896" rx="64" fill="url(#side)"/><rect x="453" y="69" width="118" height="886" rx="59" fill="none" stroke="url(#rim)" stroke-width="10"/><rect x="476" y="92" width="30" height="403" rx="15" fill="url(#shine)"/></g>
+  <g><rect x="640" y="256" width="128" height="512" rx="64" fill="url(#body)" fill-opacity=".93"/><rect x="640" y="256" width="128" height="512" rx="64" fill="url(#side)"/><rect x="645" y="261" width="118" height="502" rx="59" fill="none" stroke="url(#rim)" stroke-width="10"/><rect x="668" y="284" width="30" height="230" rx="15" fill="url(#shine)"/></g>
+  <g><rect x="832" y="384" width="128" height="256" rx="64" fill="url(#body)" fill-opacity=".93"/><rect x="832" y="384" width="128" height="256" rx="64" fill="url(#side)"/><rect x="837" y="389" width="118" height="246" rx="59" fill="none" stroke="url(#rim)" stroke-width="10"/><rect x="860" y="412" width="30" height="115" rx="15" fill="url(#shine)"/></g>
+</svg>

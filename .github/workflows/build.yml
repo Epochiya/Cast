@@ -1,0 +1,95 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # The app embeds the built UI, and tauri-build needs the icons, before any cargo step.
+      # No local Node either: npm resolves ui/package-lock.json here (artifact npm-lock) and the
+      # last step fails until it is committed, like Cargo.lock.
+      - name: Build UI and icons
+        working-directory: ui
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+          if ($LASTEXITCODE) { exit 1 }
+          npx tauri icon ../crates/cast-app/icons/source.png -o ../crates/cast-app/icons
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: npm-lock
+          path: ui/package-lock.json
+      - name: Restore models
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
+      - name: Fetch models
+        if: steps.models.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./models/fetch.ps1
+      - name: Save models
+        if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
+      # No local Rust toolchain: when Cargo.toml changes, CI resolves the lockfile, uploads it
+      # (artifact cargo-lock) and fails at the end until it is committed.
+      - name: Resolve lockfile
+        run: cargo metadata --format-version 1 > $null
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+      - name: Test
+        env:
+          CAST_MODELS: ${{ github.workspace }}/models
+          CAST_DNSMOS: ${{ github.workspace }}/models/DNSMOS_sig_bak_ovr.onnx
+        run: cargo test --workspace --release -- --nocapture
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Build release
+        run: cargo build --release -p cast-cli -p cast-app
+      - name: Stage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/models | Out-Null
+          Copy-Item target/release/cast.exe, README.md, LICENSE, NOTICE, TERMS.md, PRIVACY.md dist/
+          # Not "Cast.exe": Windows file names ignore case, so it would overwrite the CLI's cast.exe.
+          Copy-Item target/release/cast-app.exe dist/CastApp.exe
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md, models/LICENSE-*.txt dist/models/
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cast-windows-x64
+          path: dist/
+          if-no-files-found: error
+      - name: Lockfiles are committed
+        shell: pwsh
+        run: |
+          git diff --exit-code --stat Cargo.lock
+          if ($LASTEXITCODE) { Write-Error "Cargo.lock changed: commit the cargo-lock artifact"; exit 1 }
+          if (-not (git ls-files ui/package-lock.json)) { Write-Error "ui/package-lock.json is not committed: commit the npm-lock artifact"; exit 1 }
+          git diff --exit-code --stat ui/package-lock.json
+          if ($LASTEXITCODE) { Write-Error "ui/package-lock.json changed: commit the npm-lock artifact"; exit 1 }

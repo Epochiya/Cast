@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 850" width="1360" height="850" preserveAspectRatio="xMidYMid slice">
+<defs>
+<linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a2360"/><stop offset=".5" stop-color="#1b1030"/><stop offset="1" stop-color="#0a0611"/></linearGradient>
+<radialGradient id="glow"><stop offset="0" stop-color="#a468ff" stop-opacity=".85"/><stop offset="1" stop-color="#7b35e8" stop-opacity="0"/></radialGradient>
+<radialGradient id="amber"><stop offset="0" stop-color="#ffb072" stop-opacity=".8"/><stop offset="1" stop-color="#ff8a4a" stop-opacity="0"/></radialGradient>
+<filter id="f" filterUnits="userSpaceOnUse" x="-160" y="-160" width="1680" height="1170" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="42"/><feColorMatrix type="saturate" values="1.5"/></filter>
+</defs>
+<rect width="1360" height="850" fill="#0b0712"/>
+<g filter="url(#f)">
+<rect x="-160" y="-160" width="1680" height="1170" fill="url(#wall)"/>
+<g fill="#0c0716" opacity=".55"><rect width="70" height="120"/><rect x="82" width="120" height="120"/><rect y="132" width="70" height="120"/><rect x="82" y="132" width="120" height="120"/></g>
+<circle cx="560" cy="150" r="380" fill="url(#glow)"/>
+<circle cx="560" cy="190" r="135" fill="none" stroke="#e3d0ff" stroke-width="20"/>
+<g fill="#b58cff"><rect x="1130" width="230" height="14" opacity=".9"/><rect x="1130" y="34" width="230" height="16" opacity=".85"/><rect x="1130" y="70" width="230" height="16" opacity=".8"/><rect x="1130" y="106" width="230" height="16" opacity=".72"/><rect x="1130" y="142" width="230" height="16" opacity=".64"/><rect x="1130" y="178" width="230" height="16" opacity=".55"/><rect x="1130" y="214" width="230" height="16" opacity=".45"/><rect x="1130" y="250" width="230" height="16" opacity=".35"/></g>
+<circle cx="1230" cy="140" r="300" fill="url(#glow)" opacity=".7"/>
+<rect x="-160" y="690" width="1680" height="320" fill="#150c22"/><rect y="690" width="1360" height="5" fill="#8b58d8"/>
+<circle cx="40" cy="600" r="260" fill="url(#amber)"/>
+<path d="M-10 690V560h60v130z" fill="#ffcf9e"/>
+<rect x="700" y="470" width="420" height="220" rx="8" fill="#05030a"/><rect x="712" y="482" width="396" height="196" fill="#7a3be6"/>
+<path d="M1360 380L1240 430l70 190" stroke="#05030a" stroke-width="16" fill="none"/><rect x="1282" y="600" width="60" height="110" rx="28" fill="#05030a"/><path d="M1284 640h56" stroke="#a468ff" stroke-width="5"/>
+</g>
+</svg>

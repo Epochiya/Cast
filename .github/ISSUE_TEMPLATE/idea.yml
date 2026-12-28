@@ -1,0 +1,10 @@
+name: Idea
+description: Suggest something for Cast
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do that Cast makes hard today?
+    validations:
+      required: true

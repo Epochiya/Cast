@@ -1,0 +1,29 @@
+[package]
+name = "cast-app"
+description = "Cast desktop app (Tauri 2 + Svelte 5)"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cast-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cast-engine = { path = "../cast-engine" }
+# custom-protocol: always serve the built UI from inside the exe (there is no dev server here).
+# tray-icon + image-png: tray and its recolored state icons (tray.rs).
+tauri = { version = "2", features = ["custom-protocol", "tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Optional update check only (off by default): one HTTPS GET to the GitHub Releases API.
+ureq = "2"
+# One Cast at a time: opening it again (e.g. after it started hidden with Windows) shows the first one.
+tauri-plugin-single-instance = "2"
+
+# "Start with Windows" (app_settings.rs). Same version as cast-engine and cpal: one copy.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = ["Win32_Foundation", "Win32_System_Registry"] }

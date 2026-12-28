@@ -1,0 +1,372 @@
+/* Cast's look: violet glass over a softly lit room. The panels do not blur live: room-glass.svg is
+   the same scene already blurred, pinned to the window behind each panel, so it lines up with
+   room.svg and costs nothing while the meters move. Everything is bundled; nothing is downloaded. */
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-weight: 200 800;
+  font-display: block;
+  src: url('./assets/fonts/bricolage-grotesque-latin.woff2') format('woff2');
+}
+
+:root {
+  --ink: #1a0b38;
+  --text: #f6f2fc;
+  --text-2: #dccff0;
+  --violet: #9d5cff;
+  --violet-hero: linear-gradient(120deg, #7a35ea, #4d16ab);
+  --card: rgba(233, 218, 255, 0.13);
+  --well: rgba(12, 6, 22, 0.5);
+  --line: rgba(255, 255, 255, 0.13);
+  --good: #b8f5c9;
+  --warn: #ffcf8a;
+  --bad: #ff7a92;
+  --ease: cubic-bezier(0.2, 0.75, 0.2, 1);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #050308;
+  color: var(--text);
+  font: 15px/1.4 'Bricolage Grotesque', 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  padding: 0 4px;
+  font-size: 32px;
+  line-height: 44px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+h2 {
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+em {
+  font-style: normal;
+  color: #d6bcff;
+}
+
+:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+small,
+.small {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+/* ---- surfaces ---- */
+.glass {
+  background-image: linear-gradient(var(--tint), var(--tint)), url('./assets/room-glass.svg');
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.card {
+  padding: 22px 24px;
+  border-radius: 26px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+
+.card.well {
+  background: var(--well);
+}
+
+.hero {
+  border-radius: 26px;
+  background: var(--violet-hero);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 4px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---- controls ---- */
+.pill {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 24px;
+  background: #0b0712;
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill.white {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.pill.outline {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: transparent;
+}
+
+.pill.soft {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pill.mini {
+  min-height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.lift {
+  transition: transform 0.35s var(--ease), background 0.25s, border-color 0.25s, opacity 0.25s;
+}
+
+.lift:hover:not(:disabled) {
+  transform: translateY(-3px);
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: #1c1130;
+}
+
+input.input {
+  user-select: text;
+}
+
+.input option {
+  background: #1c1130;
+}
+
+input[type='range'] {
+  appearance: none;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(20, 0, 60, 0.5);
+}
+
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.seg {
+  display: flex;
+  padding: 4px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.seg button {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  font-weight: 600;
+  transition: background 0.25s, color 0.25s;
+}
+
+.seg button.on {
+  background: #fff;
+  color: var(--ink);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 58px;
+}
+
+.line > span:first-child {
+  display: grid;
+  font-weight: 600;
+}
+
+.line small {
+  font-weight: 400;
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 18px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 207, 138, 0.4);
+  background: rgba(60, 34, 10, 0.72);
+  color: #ffe9cc;
+  user-select: text;
+}
+
+.notice.bad {
+  border-color: rgba(255, 122, 146, 0.5);
+  background: rgba(70, 12, 30, 0.75);
+  color: #ffdbe2;
+}
+
+.notice.info {
+  border-color: var(--line);
+  background: var(--well);
+  color: var(--text);
+}
+
+/* ---- motion ---- */
+@property --r {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 120%;
+}
+
+.iris {
+  mask-image: radial-gradient(circle at 50% min(46vh, 390px), #000 calc(var(--r) - 9%), transparent var(--r));
+  animation: iris 1.15s cubic-bezier(0.65, 0, 0.2, 1) 0.95s backwards;
+}
+
+/* --b waits for the intro, --d staggers items on a screen. */
+.in {
+  animation: rise 0.6s var(--ease) calc(var(--b, 0s) + var(--d, 0s)) backwards;
+}
+
+.fade {
+  animation: fade 0.6s ease-out calc(var(--b, 0s) + var(--d, 0s)) backwards;
+}
+
+@keyframes iris {
+  from {
+    --r: 0%;
+  }
+  to {
+    --r: 120%;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    filter: blur(16px);
+    transform: translateY(18px) scale(0.985);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

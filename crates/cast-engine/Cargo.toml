@@ -1,0 +1,39 @@
+[package]
+name = "cast-engine"
+description = "Cast real-time audio engine: mic -> processing -> virtual mic"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cpal = "=0.15.3"
+rtrb = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustfft = "6"
+nnnoiseless = { version = "0.5", default-features = false }
+# DeepFilterNet's real-time (tract) runtime is only on GitHub; crates.io has an old 0.2 release.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract"] }
+ndarray = "0.15"
+# Not used directly: pins tract to the version DeepFilterNet's lockfile uses. Its `^0.21.4`
+# otherwise resolves to a newer 0.21.x with a changed API, and deep_filter fails to compile.
+tract-core = "=0.21.4"
+tract-hir = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+
+# Same version cpal 0.15.3 uses, so there's one copy; these features add to cpal's.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

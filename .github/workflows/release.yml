@@ -1,0 +1,275 @@
+name: release
+
+# Builds the Windows package and attaches it to a DRAFT GitHub Release. Nothing is ever published
+# automatically: check the draft, then publish it by hand (docs/RELEASING.md).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Link the C runtime into the exes: a clean Windows has no VCRUNTIME140.dll, and without it
+      # cast.exe would not start.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+
+      # Version: from the tag (v0.1.0 -> 0.1.0), or 0.0.0-dev+<short sha> for a manual run.
+      # A tag must match the versions in Cargo.toml and tauri.conf.json.
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+            $tag = $env:GITHUB_REF_NAME
+            $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $tauri = (Get-Content crates/cast-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+            if ($cargo -ne $version -or $tauri -ne $version) {
+              Write-Error "Tag $tag says $version, but Cargo.toml has $cargo and tauri.conf.json has $tauri. Bump them first (docs/RELEASING.md)."
+              exit 1
+            }
+            $prerelease = $version.Contains('-')
+          } else {
+            $version = "0.0.0-dev+$sha"
+            $tag = "v0.0.0-dev-$sha"
+            $prerelease = $true
+          }
+          # '+' is not safe in release asset names; the version inside stays exact.
+          $file = "Cast-$($version -replace '\+', '-')-windows-x64.zip"
+          $setup = $file -replace '\.zip$', '-setup.exe'
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "file=$file" >> $env:GITHUB_OUTPUT
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+          "prerelease=$($prerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "version $version, tag $tag, file $file, prerelease $prerelease"
+
+      # --- Same build as build.yml (keep these steps in step with it) ---
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build UI and icons
+        working-directory: ui
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+          if ($LASTEXITCODE) { exit 1 }
+          npx tauri icon ../crates/cast-app/icons/source.png -o ../crates/cast-app/icons
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Restore models
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
+      - name: Fetch models
+        if: steps.models.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./models/fetch.ps1
+      - name: Save models
+        if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            models/*.tar.gz
+            models/*.onnx
+          key: models-dfn3-7b14b89-dnsmos-785ab12-hush-9f6414e-dpdfnet2-dd6818d
+      # --locked: a release builds exactly the committed Cargo.lock.
+      - name: Build release
+        run: cargo build --release --locked -p cast-cli -p cast-app
+
+      # --- Code signing (optional) ---
+      # Signs only if signing secrets exist; with none, mode is "none" and every signing call is a
+      # no-op, so the release is built unsigned exactly as before. Secret names and how to get them:
+      # docs/SIGNING.md. Secrets are passed only to the steps that sign, never to the whole job.
+      - name: Signing setup
+        id: signing
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_CLIENT_VERSION: ${{ vars.ARTIFACT_SIGNING_CLIENT_VERSION }}
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
+        run: ./.github/release/sign-setup.ps1
+      - name: Sign exes
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        env:
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: ./.github/release/sign.ps1 target/release/cast.exe target/release/cast-app.exe
+
+      # --- Package ---
+      # Windows file names ignore case, so the app ships as CastApp.exe next to the CLI's cast.exe.
+      - name: Assemble zip
+        shell: pwsh
+        run: |
+          $dir = 'out/pkg'
+          New-Item -ItemType Directory "$dir/models", "$dir/docs" | Out-Null
+          Copy-Item target/release/cast-app.exe "$dir/CastApp.exe"
+          Copy-Item target/release/cast.exe "$dir/cast.exe"
+          Copy-Item README.md, CREDITS.md, LICENSE, NOTICE, TERMS.md, PRIVACY.md $dir
+          Copy-Item models/*.tar.gz, models/*.onnx, models/README.md, models/LICENSE-*.txt "$dir/models/"
+          if (Test-Path docs/VBCABLE.md) {
+            Copy-Item docs/VBCABLE.md "$dir/docs/"
+          } else {
+            Write-Host "::warning::docs/VBCABLE.md is not on this commit; the zip ships without it"
+          }
+          ./.github/release/notices.ps1 -OutFile "$dir/THIRD_PARTY_LICENSES.txt"
+          $zip = "out/${{ steps.version.outputs.file }}"
+          Compress-Archive -Path "$dir/*" -DestinationPath $zip
+          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+      # NSIS installer (Tauri bundler). The bundle settings live in tauri.installer.conf.json and
+      # are merged in only here: they point at the CLI and the models, which tauri-build checks
+      # exist, so in tauri.conf.json they would break every plain `cargo build`.
+      - name: Build installer
+        shell: pwsh
+        env:
+          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
+          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force crates/cast-app/binaries | Out-Null
+          # Tauri's sidecar naming: installed next to the app as cast.exe.
+          Copy-Item target/release/cast.exe crates/cast-app/binaries/cast-x86_64-pc-windows-msvc.exe
+          $conf = Get-Content crates/cast-app/tauri.installer.conf.json -Raw | ConvertFrom-Json -AsHashtable
+          $conf.bundle.resources['../../out/pkg/THIRD_PARTY_LICENSES.txt'] = 'THIRD_PARTY_LICENSES.txt'
+          if ($env:CAST_SIGN_MODE -and $env:CAST_SIGN_MODE -ne 'none') {
+            # Tauri runs this for each file it signs (the rebuilt CastApp.exe, the sidecar, the
+            # installer); %1 is the file.
+            $conf.bundle.windows.signCommand = @{
+              cmd  = 'pwsh'
+              args = @('-NoProfile', '-File', "$env:GITHUB_WORKSPACE/.github/release/sign.ps1", '%1')
+            }
+          }
+          $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 out/tauri.installer.json
+          Push-Location crates/cast-app
+          ../../ui/node_modules/.bin/tauri.cmd build --ci --bundles nsis --config ../../out/tauri.installer.json -- --locked
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { Write-Error 'no installer produced'; exit 1 }
+          Copy-Item $setup.FullName "out/${{ steps.version.outputs.setup }}"
+          Remove-Item $setup.FullName
+          # Sign the installer here too, in case the bundler left it unsigned (no-op when unsigned).
+          ./.github/release/sign.ps1 "out/${{ steps.version.outputs.setup }}"
+          if ($LASTEXITCODE) { exit 1 }
+          Write-Host "Installer contents (7-Zip):"
+          7z l "out/${{ steps.version.outputs.setup }}"
+          Write-Host "Signatures (signing mode: $(if ($env:CAST_SIGN_MODE) { $env:CAST_SIGN_MODE } else { 'none' })):"
+          foreach ($f in 'out/pkg/CastApp.exe', 'out/pkg/cast.exe', "out/${{ steps.version.outputs.setup }}") {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "  $f : $($s.Status) $($s.SignerCertificate.Subject)"
+          }
+      # Install, upgrade, uninstall and first start on this runner, clicking through the real setup
+      # (.github/release/test-installer.ps1). The "older version" is this app bundled again as 0.0.1.
+      - name: Test installer
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $conf = Get-Content out/tauri.installer.json -Raw | ConvertFrom-Json -AsHashtable
+          $conf.version = '0.0.1'
+          $conf.bundle.windows.Remove('signCommand')
+          $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 out/tauri.old.json
+          Push-Location crates/cast-app
+          ../../ui/node_modules/.bin/tauri.cmd bundle --ci --bundles nsis --config ../../out/tauri.old.json
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+          ./.github/release/test-installer.ps1 -Setup "out/${{ steps.version.outputs.setup }}" `
+            -OldSetup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -OutDir out/installer-test
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: installer-test-screenshots
+          path: out/installer-test
+          if-no-files-found: ignore
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Push-Location out
+          $sums = Get-ChildItem *.zip, *-setup.exe | ForEach-Object {
+            "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          # Unix line ends, so `sha256sum -c` can read it.
+          [IO.File]::WriteAllText("$PWD/SHA256SUMS.txt", ($sums -join "`n") + "`n")
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-package
+          path: |
+            out/*.zip
+            out/*-setup.exe
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      # Draft only. If a draft for this tag exists (a re-run), its files are replaced; a published
+      # release is never touched.
+      - name: Draft GitHub Release
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $version = '${{ steps.version.outputs.version }}'
+          $zip = "out/${{ steps.version.outputs.file }}"
+          $setup = "out/${{ steps.version.outputs.setup }}"
+          $existing = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
+          if ($existing) {
+            if (-not $existing.isDraft) { Write-Error "Release $tag is already published; not touching it."; exit 1 }
+            gh release upload $tag $zip $setup out/SHA256SUMS.txt --clobber
+            if ($LASTEXITCODE) { exit 1 }
+            exit 0
+          }
+          $signNote = if ($env:CAST_SIGN_MODE -and $env:CAST_SIGN_MODE -ne 'none') {
+            'The installer and exes are code-signed. A new certificate still needs some downloads before Windows SmartScreen stops warning; if it does, choose More info > Run anyway.'
+          } else {
+            'It is not code-signed yet, so Windows SmartScreen warns: choose More info > Run anyway.'
+          }
+          @"
+          Cast $version for Windows 10/11 x64. Built from ${{ github.sha }}.
+
+          - **Installer** (``*-setup.exe``): installs for your user only (no admin), with a Start-menu entry "Cast". $signNote
+          - **Zip:** unzip anywhere, keeping ``models\`` next to the exes.
+
+          Other apps hear Cast through VB-CABLE (https://vb-cable.com, donationware by VB-Audio). If you don't have it, Cast offers to install it when you first start it; restart your PC afterwards. Then turn Cast on and pick **CABLE Output** as the microphone in Discord, OBS or your game. ``docs/USER_GUIDE.md`` in the repository explains the rest.
+
+          SHA-256 checksums are in ``SHA256SUMS.txt``.
+          "@ | Set-Content -Encoding utf8 out/notes.md
+          $flags = @('--draft', '--title', "Cast $version", '--notes-file', 'out/notes.md', '--target', $env:GITHUB_SHA)
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
+          gh release create $tag $zip $setup out/SHA256SUMS.txt @flags
+          if ($LASTEXITCODE) { exit 1 }
