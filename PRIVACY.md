@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Version 2026-12-28.3
+Version 2026-12-28.4
 
 **In short:** your voice is processed on your PC. Cast does not upload it, and does not save recordings of it. The people who
 make Cast ("we") receive no data from the app: there is no account, no advertising, no tracking and no
@@ -31,7 +31,8 @@ These stay on your PC and are not sent to us:
   the terms you agreed to.
 - `%LOCALAPPDATA%\app.cast.mic`: files that Microsoft WebView2 needs to show Cast's window, a copy of your
   settings, and the names of apps you gave a style.
-- Your temporary folder: the VB-CABLE package, only while its setup is open.
+- Your temporary folder: the VB-CABLE package, only while its setup is open, and the setup of an update until
+  Cast next starts.
 - If you turn on "start with Windows", one startup entry in the Windows registry.
 
 If you give apps their own style, Cast looks at which apps are using a microphone in order to pick the
@@ -42,13 +43,17 @@ you set and the names of the apps you added, not a history of what you use.
 
 ## When Cast goes online
 
-Cast itself goes online only in these cases, and only after you choose them:
+Cast itself goes online only in these cases:
 
-- **Update check (off unless you turn it on).** Cast asks GitHub for the newest version number when it
-  opens. It sends no name, ID or details about your PC.
+- **Checking for updates.** After you agree to the terms, Cast asks GitHub for the newest version number each
+  time its window opens, so that you hear about fixes. It sends no name, ID or details about your PC. You can
+  turn this off in Settings; "Check for updates" there still asks once each time you click it.
+- **Update now.** If you click it, Cast downloads the new setup from GitHub, checks that it was signed by
+  us, and opens it. Cast never installs an update by itself.
 - **Install VB-CABLE.** Cast downloads the package from VB-Audio's site when you press the button.
 
-As with any connection, GitHub or VB-Audio can see your IP address. Their privacy policies apply:
+As with any connection, GitHub or VB-Audio can see your IP address. Where the law asks for a reason, ours for
+the update check is our and your interest in keeping Cast safe and working. Their privacy policies apply:
 [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement),
 [VB-Audio](https://vb-audio.com).
 

@@ -9,7 +9,7 @@ use tauri::AppHandle;
 use crate::hotkeys;
 
 /// The "Version" line of both texts. Change all three together when people have to agree again.
-pub const VERSION: &str = "2026-12-28.3";
+pub const VERSION: &str = "2026-12-28.4";
 const KEY: &str = "terms_accepted";
 
 #[derive(Serialize)]

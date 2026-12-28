@@ -208,6 +208,21 @@ Check 'keeps the Start-menu entry' (Test-Path $menu)
 Check 'removes files of older versions' (-not (Test-Path "$dir\THIRD-PARTY-NOTICES.txt"))
 Check 'the app starts after the upgrade' (AppRuns 'after-upgrade')
 
+Step '"Update now": the setup as Cast itself opens it, while Cast is running'
+Check 'going back to the older version works' ((Silent $OldSetup) -eq 0 -and (InstalledVersion) -eq $oldVersion)
+Check '(the app is running)' (AppRuns 'before-update-now')
+$before = (CastApps).Id
+$p = Start-Process $Setup -ArgumentList '/P', '/R', '/UPDATE' -PassThru
+$done = $p.WaitForExit(120000)
+if (-not $done) { Shot 'update-now-stuck'; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+Check 'finishes without a click' $done
+Check "is now $newVersion" ((InstalledVersion) -eq $newVersion)
+Check 'Cast opens again by itself' (WaitFor { @(CastApps | Where-Object { $_.Id -notin $before }).Count -gt 0 } 30)
+Check 'and shows its window' (AppRuns 'after-update-now')
+Check 'keeps "start with Windows"' ((RegValue $runKey 'Cast') -eq $runValue)
+Check 'keeps the Start-menu entry' (Test-Path $menu)
+Check 'keeps presets and profiles' (Test-Path "$data\installer-test.json")
+
 Step 'Upgrade with "Uninstall before installing"'
 Check 'going back to the older version works' ((Silent $OldSetup) -eq 0 -and (InstalledVersion) -eq $oldVersion)
 $seen = Drive $Setup 'upgrade-uninstall-first' -UninstallFirst

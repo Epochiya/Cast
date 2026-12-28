@@ -115,8 +115,8 @@ Speed rules:
 - Every screen fully keyboard-navigable.
 
 ## 8. Privacy / rules
-- 100% local. No account, no telemetry, no network except the optional update check (GitHub Releases)
-  and the VB-CABLE download, when you ask for it.
+- 100% local. No account, no telemetry, no network except the update check (GitHub Releases, can be
+  turned off), and updates and VB-CABLE when you ask for them.
 - Open source. Models bundled or downloaded once from their official sources with license notes in About.
 
 ## 9. Build order

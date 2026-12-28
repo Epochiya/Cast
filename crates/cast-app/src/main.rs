@@ -37,6 +37,7 @@ fn main() {
         .setup(|app| {
             app.state::<host::Host>().attach(app.handle().clone());
             app_settings::init(app);
+            updates::clean_up();
             tray::init(app)?;
             hotkeys::init(app)?;
             auto::init(app);
@@ -84,6 +85,9 @@ fn main() {
             terms::accept_terms,
             terms::quit_app,
             updates::check_for_update,
+            updates::install_update,
+            updates::versions,
+            updates::version_seen,
             updates::get_update_setting,
             updates::set_update_setting,
         ])

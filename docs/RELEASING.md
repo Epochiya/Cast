@@ -9,6 +9,8 @@
    - `Cargo.toml` (`[workspace.package] version`)
    - `crates/cast-app/tauri.conf.json` (`"version"`; the installer takes its version from here)
    - optionally `ui/package.json` (`"version"`)
+   Then add the version to the top of `CHANGELOG.md`, in plain words: it becomes the release notes, and Cast
+   shows it to people after they update.
 2. Commit through a normal PR and merge it into `main`.
 3. Tag the merged commit on `main` and push the tag:
    ```powershell
@@ -23,7 +25,12 @@
      `THIRD_PARTY_LICENSES.txt`;
    - on a test PC: the installer runs without admin, "Cast" appears in the Start menu,
      `cast.exe doctor` (in the install folder) and the app work, and uninstalling removes it.
-6. Edit the notes if needed, then click **Publish release**.
+6. Sign it for **Update now**. This adds `Cast-0.2.0-windows-x64-setup.exe.sig` to the draft; without it,
+   installed copies can't update:
+   ```powershell
+   .\.github\release\sign-update.ps1 -Version 0.2.0 -KeyFile <path of cast-update.key>
+   ```
+7. Edit the notes if needed, then click **Publish release**.
 
 A manual run (Actions > release > Run workflow) builds version `0.0.0-dev+<short sha>` as a
 draft pre-release tagged `v0.0.0-dev-<sha>`. Delete the draft when you're done with it. (A manual
@@ -75,6 +82,19 @@ Built by Tauri 2's NSIS bundler in the **Build installer** step:
   "Windows protected your PC" and users choose More info > Run anyway. The release notes say
   which.
 
+## Updates
+
+Publishing a release is what tells people: an installed Cast asks GitHub for the latest published release when
+its window opens, and **Update now** downloads its setup and `.sig` file. Cast opens the setup only if it was
+signed with the update key for that exact version (`crates/cast-app/src/updates.rs`).
+
+- The public half is `crates/cast-app/update-key.pub`. The secret half stays on the maintainer's PC, never on GitHub,
+  so access to the repository alone can't make an update that Cast accepts. Keep a copy offline.
+- **If the secret key is lost,** installed copies can't update themselves any more: people have to download the
+  next version by hand. **If it leaks,** make a new pair and release at once.
+- It is not a Windows code-signing certificate, so SmartScreen still warns about the first download.
+- People who use the zip get a link instead of the button.
+
 ## What's in the zip
 
 - `CastApp.exe` (the app) and `cast.exe` (the command line). Windows ignores case in file names,
@@ -102,7 +122,5 @@ Built by Tauri 2's NSIS bundler in the **Build installer** step:
 - **Code signing:** the workflow is ready; get a certificate and add the secrets
   ([SIGNING.md](SIGNING.md)). The own "Cast Mic" driver needs Microsoft attestation signing on top
   ([DRIVER.md](DRIVER.md)).
-- **Updater:** the Tauri updater plugin, with `bundle.createUpdaterArtifacts`, an updater signing
-  key kept as a repository secret, and an update manifest (`latest.json`) attached to each release.
 - **VB-CABLE in the installer:** only with written permission from VB-Audio and their confirmed
   silent-install switches.

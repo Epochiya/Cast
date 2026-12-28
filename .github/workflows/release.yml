@@ -247,19 +247,31 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           $zip = "out/${{ steps.version.outputs.file }}"
           $setup = "out/${{ steps.version.outputs.setup }}"
+          # The setup's .sig is made and added by sign-update.ps1, off GitHub, before publishing.
+          $files = @($zip, $setup, 'out/SHA256SUMS.txt')
           $existing = gh release view $tag --json isDraft 2>$null | ConvertFrom-Json
           if ($existing) {
             if (-not $existing.isDraft) { Write-Error "Release $tag is already published; not touching it."; exit 1 }
-            gh release upload $tag $zip $setup out/SHA256SUMS.txt --clobber
+            gh release upload $tag @files --clobber
             if ($LASTEXITCODE) { exit 1 }
             exit 0
           }
+          # This version's part of the changelog, which Cast also shows after an update.
+          $log = (Get-Content CHANGELOG.md -Raw) -replace "`r", ''
+          $new = [regex]::Match($log, "(?ms)^## $([regex]::Escape($version))`$\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (-not $new -and $env:GITHUB_REF_TYPE -eq 'tag') { Write-Error "CHANGELOG.md has nothing for $version"; exit 1 }
           $signNote = if ($env:CAST_SIGN_MODE -and $env:CAST_SIGN_MODE -ne 'none') {
             'The installer and exes are code-signed. A new certificate still needs some downloads before Windows SmartScreen stops warning; if it does, choose More info > Run anyway.'
           } else {
             'It is not code-signed yet, so Windows SmartScreen warns: choose More info > Run anyway.'
           }
           @"
+          ## What's new
+
+          $new
+
+          ## Download
+
           Cast $version for Windows 10/11 x64. Built from ${{ github.sha }}.
 
           - **Installer** (``*-setup.exe``): installs for your user only (no admin), with a Start-menu entry "Cast". $signNote
@@ -267,9 +279,9 @@ jobs:
 
           Other apps hear Cast through VB-CABLE (https://vb-cable.com, donationware by VB-Audio). If you don't have it, Cast offers to install it when you first start it; restart your PC afterwards. Then turn Cast on and pick **CABLE Output** as the microphone in Discord, OBS or your game. ``docs/USER_GUIDE.md`` in the repository explains the rest.
 
-          SHA-256 checksums are in ``SHA256SUMS.txt``.
+          SHA-256 checksums are in ``SHA256SUMS.txt``. The ``.sig`` file is for Cast's own **Update now** button.
           "@ | Set-Content -Encoding utf8 out/notes.md
           $flags = @('--draft', '--title', "Cast $version", '--notes-file', 'out/notes.md', '--target', $env:GITHUB_SHA)
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
-          gh release create $tag $zip $setup out/SHA256SUMS.txt @flags
+          gh release create $tag @files @flags
           if ($LASTEXITCODE) { exit 1 }

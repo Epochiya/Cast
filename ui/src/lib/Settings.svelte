@@ -5,7 +5,7 @@
   import KeyField from './KeyField.svelte';
   import Switch from './Switch.svelte';
 
-  let { settings = $bindable(), devices, running, monitorError, onRefresh, onOpening } = $props();
+  let { settings = $bindable(), devices, running, monitorError, onRefresh, onOpening, onUpdate, onNews } = $props();
 
   const ENGINES = [
     { id: 'dfn3', label: 'Balanced', hint: 'DeepFilterNet 3. Clean and easy on the CPU, 30 ms.' },
@@ -66,6 +66,20 @@
   const setKey = (id, value) => saveKeys({ ...$state.snapshot(hotkeys), [id]: value });
   const setOption = (id, on) =>
     api.setAppSettings({ ...$state.snapshot(app), [id]: on }).then((a) => (app = a)).catch(fail);
+  let checking = $state(false);
+  let checked = $state('');
+  async function checkNow() {
+    checking = true;
+    try {
+      const u = await api.checkForUpdate(true);
+      checked = u.url ? `Cast ${u.latest} is out` : `You have the newest version, ${u.current}`;
+      onUpdate(u.url ? u : null);
+    } catch (e) {
+      checked = String(e);
+    } finally {
+      checking = false;
+    }
+  }
   const setUpdates = (on) => api.setUpdateSetting(on).then((u) => (updates = u)).catch(fail);
 </script>
 
@@ -157,14 +171,19 @@
       {/if}
       {#if updates !== null}
         <div class="line">
-          <span>Tell me about new versions<small>Asks GitHub when Cast opens. It never installs anything by itself.</small></span>
-          <Switch on={updates} label="Tell me about new versions" onchange={setUpdates} />
+          <span>Check for updates when Cast opens<small>Asks GitHub for the newest version. It installs only when you click Update now.</small></span>
+          <Switch on={updates} label="Check for updates when Cast opens" onchange={setUpdates} />
+        </div>
+        <div class="line">
+          <span role="status">{checked || 'Look for a new version now'}</span>
+          <button class="pill soft mini" disabled={checking} onclick={checkNow}>{checking ? 'Checking' : 'Check for updates'}</button>
         </div>
       {/if}
       <p class="small">Cast never uploads your voice. Scan recordings stay in memory and are deleted when you leave Scan. Styles and settings are kept in %APPDATA%\Cast.</p>
       <div class="row">
         <button class="pill soft mini" onclick={() => (reading = 'terms')}>Terms of Use</button>
         <button class="pill soft mini" onclick={() => (reading = 'privacy')}>Privacy Policy</button>
+        <button class="pill soft mini" onclick={onNews}>What's new</button>
         <button class="pill soft mini" disabled={running} title={running ? 'Turn Cast off first' : localStorage.getItem('cast.opening')} onclick={onOpening}>Play the opening</button>
       </div>
     </section>

@@ -211,7 +211,10 @@ problem.
 
 ## 6. Update or remove Cast
 
-- **Update:** run the new installer. It keeps your settings and styles.
+- **Update:** when there is a new version, Cast tells you as it opens. Click **Update now**: Cast downloads
+  it, checks that it is really ours, closes for a moment and comes back with a list of what's new. Your
+  settings and styles stay. You can also click **Check for updates** in Settings, turn the automatic check
+  off there, or run a new installer yourself. If you use the zip, download the new zip.
 - **Remove:** uninstall Cast in Windows Settings > Apps. Your styles and scans stay in `%APPDATA%\Cast`;
   delete that folder too if you want them gone. VB-CABLE is a separate program and stays
   installed: see [VBCABLE.md](VBCABLE.md#remove-it).

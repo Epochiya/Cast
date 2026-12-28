@@ -4,6 +4,7 @@
   import { tick, untrack } from 'svelte';
   import terms from '../../../TERMS.md?raw';
   import privacy from '../../../PRIVACY.md?raw';
+  import Doc from './Doc.svelte';
   import Modal from './Modal.svelte';
 
   let { updated = false, read = null, busy = false, error = '', onAgree, onQuit, onClose } = $props();
@@ -14,33 +15,11 @@
   const POINTS = [
     ['M4 5h16v11H4zM9 20h6M12 16v4', 'The Cast app processes your voice on this PC. It never uploads it, and never saves recordings of it.'],
     ['M12 12a4 4 0 100-8 4 4 0 000 8M5 20c0-4 3-6 7-6s7 2 7 6', 'Cast has no account, no ads and no tracking.'],
-    ['M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18', 'Cast itself goes online only if you turn on update checks or click Install VB-CABLE.'],
+    ['M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18', 'When it opens, Cast asks GitHub for new versions; you can turn that off in Settings. Otherwise it goes online only when you click Update now or Install VB-CABLE.'],
     ['M4 5h16v14H4zM4 9h16', 'Microsoft WebView2 draws this window. It connects to Microsoft and may send its own diagnostic data.'],
   ];
 
-  /** The little Markdown these two files use: "## " headings, "- " lists, paragraphs, **bold**, `code`
-      and links, which are written out because this window opens no web pages. */
-  function blocks(text) {
-    const spans = (t) =>
-      t
-        .replace(/\s*\n\s*/g, ' ')
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
-        .replace(/`/g, '')
-        .split('**')
-        .map((s, i) => ({ s, bold: i % 2 === 1 }));
-    return text
-      .replace(/\r/g, '')
-      .split(/\n{2,}/)
-      .filter((b) => b.trim() && !b.startsWith('# '))
-      .map((b) =>
-        b.startsWith('## ')
-          ? { h: b.slice(3).trim() }
-          : b.startsWith('- ')
-            ? { li: b.slice(2).split(/\n- /).map(spans) }
-            : { p: spans(b.trim()) },
-      );
-  }
-  let doc = $derived(page && { title: DOCS[page][0], blocks: blocks(DOCS[page][1]) });
+  let doc = $derived(page && { title: DOCS[page][0], text: DOCS[page][1] });
 
   async function back() {
     if (read) return onClose();
@@ -56,19 +35,10 @@
   }
 </script>
 
-{#snippet text(spans)}{#each spans as x, i (i)}{#if x.bold}<b>{x.s}</b>{:else}{x.s}{/if}{/each}{/snippet}
-
 <Modal label="terms-title" reader={!!page} onEscape={() => page && back()}>
   {#if doc}
     <div class="dtop"><h2 id="terms-title" tabindex="-1" data-focus>{doc.title}</h2></div>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="dbody doc" role="region" aria-labelledby="terms-title" tabindex="0">
-      {#each doc.blocks as b, i (i)}
-        {#if b.h}<h3>{b.h}</h3>
-        {:else if b.li}<ul>{#each b.li as item, k (k)}<li>{@render text(item)}</li>{/each}</ul>
-        {:else}<p>{@render text(b.p)}</p>{/if}
-      {/each}
-    </div>
+    <Doc text={doc.text} label="terms-title" />
     <div class="dfoot"><button class="pill white" onclick={back}>{read ? 'Close' : 'Back'}</button></div>
   {:else}
     <div class="dtop">
@@ -102,8 +72,7 @@
   .lead {
     color: var(--text-2);
   }
-  .points,
-  .doc ul {
+  .points {
     margin: 0;
     padding: 0;
     list-style: none;
@@ -178,32 +147,6 @@
     border: solid var(--ink);
     border-width: 0 0 3px 3px;
     transform: translateY(-2px) rotate(-45deg);
-  }
-  .doc {
-    gap: 10px;
-    font-size: 16px;
-    line-height: 1.6;
-    user-select: text;
-  }
-  .doc:focus-visible {
-    outline-offset: -4px;
-    border-radius: 14px;
-  }
-  .doc h3 {
-    margin: 14px 0 -4px;
-    font-size: 18px;
-    font-weight: 600;
-  }
-  .doc p,
-  .doc li {
-    max-width: 66ch;
-    overflow-wrap: anywhere;
-  }
-  .doc ul {
-    display: grid;
-    gap: 8px;
-    padding-left: 20px;
-    list-style: disc;
   }
   @media (forced-colors: active) {
     .agree input:checked::after {

@@ -1,6 +1,6 @@
 # Terms of Use
 
-Version 2026-12-28.3
+Version 2026-12-28.4
 
 These terms are an agreement between you and Epochiya, the GitHub account that publishes Cast, and the
 people who contribute to it ("we", "us"). You agree to them when you tick the box and choose "Agree and
@@ -80,6 +80,9 @@ law doesn't allow that limit, or any other liability that cannot legally be limi
 rights the law gives you as a consumer.
 
 ## 10. Changes and ending
+
+Cast tells you when there is a new version, unless you turn that off. Installing it is your choice, and we
+don't promise to keep making new versions.
 
 If these terms change in a way that matters, a new version of Cast will show them and ask you to agree
 again. You can end this agreement at any time by uninstalling Cast. Sections 8 and 9 still apply

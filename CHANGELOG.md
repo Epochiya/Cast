@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- Cast checks GitHub for a new version when it opens and tells you. You can turn that off in Settings.
+- **Update now** downloads, checks and installs a new version in one click. Every update is signed, and Cast
+  refuses one that isn't.
+- **Check for updates** button in Settings.
+- After an update, Cast tells you what's new.
+- The Terms of Use and Privacy Policy say how updates work, so Cast asks you to agree again.
+
 ## 0.1.0
 
 The first public version.

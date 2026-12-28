@@ -33,6 +33,7 @@ The [user guide](docs/USER_GUIDE.md) explains the rest.
 - **Scan:** listens to you for half a minute, grades your mic, noise, tone, room and level, then asks how
   you want to sound and lets you hear yourself in a few styles before you save one.
 - **Chain:** every processing step in plain words, for those who want to fine-tune.
+- **Updates:** Cast tells you when there is a new version and installs it in one click, only if it is signed by us.
 - **In the tray:** global hotkeys for mute, on/off and next style, push to talk, and start with Windows.
 
 Other apps hear Cast through [VB-CABLE](https://vb-cable.com), free donationware by VB-Audio. Cast doesn't

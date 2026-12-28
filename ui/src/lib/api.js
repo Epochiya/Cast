@@ -69,11 +69,17 @@ export const setAuto = (enabled) => invoke('set_auto', { enabled });
 /** -> [{ exe, name, using_mic }]: open now or using a microphone. */
 export const listApps = () => invoke('list_apps');
 
-// Optional update check (updates.rs), off by default.
-/** -> { current, latest, up_to_date, url, notes }; rejects while the setting is off. */
-export const checkForUpdate = () => invoke('check_for_update');
+// Updates (updates.rs). The check at launch can be turned off. Event: update-progress (0-100).
+/** -> { current, latest, up_to_date, url, notes, can_install }; the check at launch rejects while it is off. */
+export const checkForUpdate = (manual = false) => invoke('check_for_update', { manual });
+/** Downloads, checks and opens the new setup; Cast quits and comes back updated. */
+export const installUpdate = () => invoke('install_update');
 export const getUpdateSetting = () => invoke('get_update_setting');
 export const setUpdateSetting = (enabled) => invoke('set_update_setting', { enabled });
+
+/** -> { current, seen }: this version, and the one this PC last showed "What's new" for (or null). */
+export const versions = () => invoke('versions');
+export const versionSeen = () => invoke('version_seen');
 
 /** Subscribe to an event; returns a function that unsubscribes. */
 export function on(event, handler) {

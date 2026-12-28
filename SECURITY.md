@@ -8,5 +8,5 @@ Say which version you have, what happens, and how to repeat it. Fixes go into th
 Download Cast only from this repository's Releases page, and compare the file with `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\Cast-0.1.0-windows-x64-setup.exe
+Get-FileHash .\Cast-*-setup.exe
 ```

@@ -19,8 +19,11 @@ tauri = { version = "2", features = ["custom-protocol", "tray-icon", "image-png"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Optional update check only (off by default): one HTTPS GET to the GitHub Releases API.
+# Update check and download (GitHub), and the VB-CABLE download.
 ureq = "2"
+# Checks that an update was signed with Cast's own key before it is opened (updates.rs).
+minisign-verify = "0.2"
+base64 = "0.22"
 # One Cast at a time: opening it again (e.g. after it started hidden with Windows) shows the first one.
 tauri-plugin-single-instance = "2"
 

@@ -28,7 +28,7 @@ const status = { running: false, muted: false, bypassed: false, preset: 'podcast
 const profiles = { auto: false, paused: false, active: null, fallback: 'podcast', apps: [], mics: [] };
 let hotkeys = { hotkeys: { toggle_mute: 'Ctrl+Shift+M', push_to_talk: '', toggle_power: 'Ctrl+Alt+Shift+C', cycle_preset: 'Ctrl+Alt+Shift+P' }, mute_overlay: true, errors: [] };
 let app = { start_with_windows: false, close_to_tray: true, resume_on_launch: true };
-let updates = false;
+let updates = true;
 let engine = 'dfn3';
 let before = null;
 let scanning = 0;
@@ -149,6 +149,21 @@ const commands = {
   set_hotkeys: (a) => (hotkeys = { hotkeys: a.hotkeys, mute_overlay: a.muteOverlay ?? hotkeys.mute_overlay, errors: [] }),
   get_app_settings: () => app,
   set_app_settings: (a) => (app = { ...app, ...a }),
+  // ?update: a new version; ?update=zip: this copy can't install it; ?update=bad: the download is refused.
+  check_for_update: () => {
+    const on = query.has('update');
+    return { current: '0.1.1', latest: on ? '0.2.0' : '0.1.1', up_to_date: !on, url: on ? 'https://github.com/Epochiya/Cast/releases/tag/v0.2.0' : null, notes: null, can_install: on && query.get('update') !== 'zip' };
+  },
+  install_update: async () => {
+    for (let p = 0; p <= 100; p += 4) {
+      emit('update-progress', p);
+      await new Promise((r) => setTimeout(r, 60));
+      if (p === 60 && query.get('update') === 'bad') throw "The update isn't signed by Cast, so it wasn't opened.";
+    }
+  },
+  // ?news=0.1.0: just updated from that version.
+  versions: () => ({ current: '0.1.1', seen: query.get('news') ?? '0.1.1' }),
+  version_seen: () => null,
   get_update_setting: () => updates,
   set_update_setting: ({ enabled }) => (updates = enabled),
   get_profiles: () => profiles,

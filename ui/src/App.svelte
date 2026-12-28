@@ -11,6 +11,9 @@
   import Settings from './lib/Settings.svelte';
   import Styles from './lib/Styles.svelte';
   import Terms from './lib/Terms.svelte';
+  import News from './lib/News.svelte';
+  import { newSince } from './lib/markdown.js';
+  import changelog from '../../CHANGELOG.md?raw';
 
   const DEFAULTS = {
     input: '',
@@ -61,7 +64,9 @@
   let autoActive = $state(null); // last `auto-switch` payload while running
   let inputGone = $state(null); // name of the unplugged mic
   let profiles = $state(null);
-  let update = $state(null);
+  let update = $state(null); // a newer version, from updates.rs
+  let updating = $state(null); // percent downloaded
+  let news = $state(''); // "What's new", after an update
   let terms = $state(null);
   let termsError = $state('');
   let agreeing = $state(false);
@@ -253,6 +258,35 @@
     tick().then(() => document.querySelector('.wheel .center')?.focus({ preventScroll: true }));
   }
 
+  /** After an update: what changed since the version this PC last ran. Someone new gets the opening instead. */
+  async function showNews(newHere) {
+    try {
+      const { current, seen } = await api.versions();
+      if (seen === current) return;
+      if (!newHere) news = newSince(changelog, current, seen ?? null).map((e) => e.text).join('\n\n');
+      if (!news) await api.versionSeen();
+    } catch {} // only news: never in the way
+  }
+  function newsRead() {
+    news = '';
+    api.versionSeen().catch(() => {});
+  }
+
+  const lookForUpdate = () =>
+    api
+      .checkForUpdate()
+      .then((u) => (update = u.url ? u : null))
+      .catch(() => {}); // offline or turned off: nothing to tell
+  async function installUpdate() {
+    updating = 0;
+    try {
+      await api.installUpdate(); // Cast quits here and comes back updated
+    } catch (e) {
+      updating = null;
+      fail(e);
+    }
+  }
+
   async function agree() {
     agreeing = true;
     termsError = '';
@@ -260,6 +294,8 @@
       await api.acceptTerms(terms.version);
       await openUp();
       terms.accepted = true;
+      lookForUpdate();
+      showNews(!terms.updated);
     } catch (e) {
       termsError = String(e);
     } finally {
@@ -514,7 +550,11 @@
     api
       .getTerms()
       .then(async (t) => {
-        if (t.accepted) await openUp();
+        if (t.accepted) {
+          lookForUpdate();
+          await openUp();
+          showNews(false);
+        }
         else covered = !t.updated; // someone new: terms, opening, and only then Home
         terms = t;
       })
@@ -533,15 +573,11 @@
       .then(applyStatus)
       .catch(() => {});
     refreshProfiles().catch(() => {});
-    api
-      .getUpdateSetting()
-      .then((on) => (on ? api.checkForUpdate() : null))
-      .then((u) => (update = u?.url ? u : null))
-      .catch(() => {}); // offline or not published yet: nothing to tell
     const offs = [
       api.on('stats', onStats),
       api.on('app-status', applyStatus),
       api.on('engine-error', fail),
+      api.on('update-progress', (p) => (updating = p)),
       api.on('auto-switch', (a) => {
         autoActive = a?.source === 'app' ? a : null;
         if (autoActive) settings.home ??= mySound(); // comes just before the switch
@@ -617,8 +653,16 @@
         {/if}
         {#if update}
           <div class="notice info">
-            <span>Cast {update.latest} is out. You have {update.current}. Get it at <b>{update.url}</b></span>
-            <button class="pill mini soft" onclick={() => (update = null)}>Later</button>
+            {#if updating !== null}
+              <span role="status">{updating < 100 ? `Downloading Cast ${update.latest}: ${updating}%` : 'Opening the update. Cast will be right back.'}</span>
+            {:else if update.can_install}
+              <span>Cast {update.latest} is out. You have {update.current}. Updating closes Cast for a moment, so not in the middle of a call.</span>
+              <button class="pill mini white" onclick={installUpdate}>Update now</button>
+              <button class="pill mini soft" onclick={() => (update = null)}>Later</button>
+            {:else}
+              <span>Cast {update.latest} is out. You have {update.current}. Get it at <b>{update.url}</b></span>
+              <button class="pill mini soft" onclick={() => (update = null)}>Later</button>
+            {/if}
           </div>
         {/if}
 
@@ -685,6 +729,11 @@
             {monitorError}
             onRefresh={refresh}
             onOpening={() => openUp(true)}
+            onNews={async () => (news = newSince(changelog, (await api.versions()).current).map((e) => e.text).join('\n\n'))}
+            onUpdate={(u) => {
+              update = u;
+              if (u) document.querySelector('main').scrollTop = 0; // where the notice is
+            }}
           />
         {/if}
       </div>
@@ -706,6 +755,8 @@
 
 {#if terms && !terms.accepted}
   <Terms updated={terms.updated} busy={agreeing} error={termsError} onAgree={agree} onQuit={() => api.quitApp().catch(fail)} />
+{:else if news && !opening && !covered}
+  <News text={news} onClose={newsRead} />
 {:else if styling}
   <Styles
     {presetList}
