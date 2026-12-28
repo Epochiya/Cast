@@ -13,13 +13,14 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::devices::{find_device, pick_config};
+use crate::convert::Playback;
+use crate::devices::{find_listening_device, pick_config};
 use crate::{Result, BLOCK_SIZE};
 
 /// Where and how loud to monitor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorConfig {
-    /// Part of the output device's name (e.g. your headphones).
+    /// Part of the output device's name (e.g. your headphones), or empty for whatever Windows plays through.
     pub device: String,
     /// Sidetone level relative to what goes out, in dB (0 = same level). Clamped to -60..+12.
     pub level_db: f32,
@@ -104,12 +105,15 @@ impl MonitorControl {
             return Ok(());
         };
         self.level.store(db_to_gain(c.level_db).to_bits(), Relaxed);
-        if self.stream.is_some() && self.query == c.device {
+        if self.stream.is_some() && self.query == c.device && !c.device.is_empty() {
             return Ok(());
         }
-        let host = cpal::default_host();
-        let device = find_device(&host, Some(&c.device), false)?;
+        let query = Some(c.device.as_str()).filter(|d| !d.is_empty());
+        let device = find_listening_device(&cpal::default_host(), query)?;
         let name = device.name()?;
+        if self.stream.is_some() && self.query == c.device && self.name == name {
+            return Ok(()); // Windows still plays through the same one
+        }
         let sc = pick_config(&device, false)?;
         let cfg: StreamConfig = sc.config();
         let (tx, rx) = RingBuffer::new(RING);
@@ -153,9 +157,17 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
+    let mut convert = Playback::new(config.sample_rate.0);
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| player.render(data, channels),
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| match &mut convert {
+            None => player.render(data, channels),
+            Some(c) => {
+                for frame in data.chunks_exact_mut(channels) {
+                    frame.fill(T::from_sample(c.sample(|mono| player.render(mono, 1))));
+                }
+            }
+        },
         |e| eprintln!("\nmonitor stream error: {e}"),
         None,
     )?;

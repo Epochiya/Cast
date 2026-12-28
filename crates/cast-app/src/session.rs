@@ -28,6 +28,8 @@ struct Session {
     input: Option<String>,
     output: Option<String>,
     engine: String,
+    /// 0: saved before 0.1.2, when "dfn3" was the default and not a choice.
+    engine_choice: u8,
     buffer_ms: u32,
     params: ChainParams,
     bypassed: bool,
@@ -39,7 +41,8 @@ impl Default for Session {
             on: false,
             input: None,
             output: None,
-            engine: EngineKind::DeepFilter.name().into(),
+            engine: EngineKind::DEFAULT.name().into(),
+            engine_choice: 0,
             buffer_ms: 20,
             params: ChainParams::default(),
             bypassed: false,
@@ -54,6 +57,7 @@ impl Session {
             input: config.input.clone(),
             output: config.output.clone(),
             engine: config.engine.name().into(),
+            engine_choice: 1,
             buffer_ms: config.buffer_ms,
             params,
             bypassed,
@@ -65,7 +69,10 @@ impl Session {
             input: self.input.clone(),
             output: self.output.clone(),
             buffer_ms: self.buffer_ms.clamp(10, 60),
-            engine: self.engine.parse().unwrap_or(EngineKind::DeepFilter),
+            engine: match self.engine.parse() {
+                Ok(EngineKind::DeepFilter) if self.engine_choice == 0 => EngineKind::DEFAULT,
+                other => other.unwrap_or(EngineKind::DEFAULT),
+            },
             models,
         }
     }
@@ -182,10 +189,14 @@ mod tests {
 
     #[test]
     fn old_or_odd_files_are_harmless() {
+        let old: Session = serde_json::from_str(r#"{"engine":"dfn3"}"#).unwrap();
+        assert_eq!(old.config(PathBuf::new()).engine, EngineKind::DEFAULT, "the old default moves on");
+        let chosen: Session = serde_json::from_str(r#"{"engine":"dfn3","engine_choice":1}"#).unwrap();
+        assert_eq!(chosen.config(PathBuf::new()).engine, EngineKind::DeepFilter, "a choice stays");
         let s: Session = serde_json::from_str("{}").unwrap();
         assert!(!s.on, "never turns on by surprise");
         let s: Session = serde_json::from_str(r#"{"on":true,"engine":"gone","buffer_ms":100000,"new":1}"#).unwrap();
         let c = s.config(PathBuf::new());
-        assert_eq!((c.engine, c.buffer_ms), (EngineKind::DeepFilter, 60));
+        assert_eq!((c.engine, c.buffer_ms), (EngineKind::DEFAULT, 60));
     }
 }

@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use cast_engine::listen;
 use cast_engine::scan::{self, Grade, NoiseKind, ScanReport, SCAN_SCRIPT, SILENCE_SECS, SPEECH_SECS};
 use cast_engine::ChainParams;
 
@@ -31,6 +32,11 @@ pub fn run(args: ScanArgs) -> cast_engine::Result<()> {
     };
 
     let mut report = scan::analyze(&silence, &speech, &args.base);
+    let models = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("models"))).unwrap_or_default();
+    eprintln!("Listening to {} versions of your voice...", listen::VERSIONS);
+    if let Err(e) = listen::tune(&mut report, &speech, &models, &|| true, &|_| ()) {
+        eprintln!("(Not fine-tuned by ear: {e})");
+    }
     let live = args.file.is_none();
     if live {
         // Only a live scan knows which device it heard; a WAV file could be from anywhere.

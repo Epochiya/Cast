@@ -220,7 +220,7 @@ fn preview_thread(app: AppHandle, rx: Receiver<PCmd>, worker: Sender<PCmd>, mode
         if let Some((key, params)) = shelf.next_job() {
             let (clip, from, models, tx) = (clip.clone(), shelf.clip, models.clone(), worker.clone());
             thread::spawn(move || {
-                let pair = ab_buffers(&clip, &params, EngineKind::DeepFilter, &models)
+                let pair = ab_buffers(&clip, &params, EngineKind::DEFAULT, &models)
                     .map(|p| p.leveled(LISTEN_LUFS))
                     .map_err(|e| e.to_string());
                 let _ = tx.send(PCmd::Rendered(from, key, pair));

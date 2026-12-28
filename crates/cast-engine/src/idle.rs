@@ -261,7 +261,7 @@ fn blocks_for(ms: f32) -> u32 {
 }
 
 /// `from` becomes a linear fade from itself to `to` over the block.
-fn crossfade(from: &mut [f32; BLOCK_SIZE], to: &[f32; BLOCK_SIZE]) {
+pub(crate) fn crossfade(from: &mut [f32; BLOCK_SIZE], to: &[f32; BLOCK_SIZE]) {
     for (i, (a, b)) in from.iter_mut().zip(to).enumerate() {
         let t = (i + 1) as f32 / BLOCK_SIZE as f32;
         *a = *a * (1.0 - t) + *b * t;

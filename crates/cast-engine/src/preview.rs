@@ -18,7 +18,8 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::devices::{find_device, pick_config};
+use crate::convert::Playback;
+use crate::devices::{find_listening_device, pick_config};
 use crate::metrics::{estimate_delay, integrated_lufs};
 use crate::offline::Renderer;
 use crate::{ChainParams, EngineKind, Result, SAMPLE_RATE};
@@ -118,10 +119,10 @@ pub struct Player {
 
 impl Player {
     /// Starts playing `audio` (48 kHz mono) on the output whose name contains `output` (any case), or the
-    /// Windows default output for `None`. Fails cleanly when there's no such device.
+    /// one Windows plays through for `None`, or if there is no such device.
     pub fn play(audio: Buffer, output: Option<&str>) -> Result<Player> {
         let host = cpal::default_host();
-        let device = find_device(&host, output, false)?;
+        let device = find_listening_device(&host, output)?;
         let device_name = device.name().unwrap_or_else(|_| "<unnamed>".into());
         let supported = pick_config(&device, false)?;
         let config: StreamConfig = supported.config();
@@ -188,9 +189,17 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
+    let mut convert = Playback::new(config.sample_rate.0);
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| head.render(data, channels),
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| match &mut convert {
+            None => head.render(data, channels),
+            Some(c) => {
+                for frame in data.chunks_exact_mut(channels.max(1)) {
+                    frame.fill(T::from_sample(c.sample(|mono| head.render(mono, 1))));
+                }
+            }
+        },
         |e| eprintln!("\npreview output error: {e}"),
         None,
     )?;
@@ -226,7 +235,7 @@ impl AbPair {
 }
 
 /// Renders `raw` (48 kHz mono, e.g. the Mic Scan recording) with `params` through `engine` (the app uses
-/// `EngineKind::DeepFilter`, i.e. dfn3; `models` is the DeepFilterNet folder) and returns the aligned,
+/// `EngineKind::DEFAULT`; `models` is the DeepFilterNet folder) and returns the aligned,
 /// loudness-matched A/B pair. Offline: takes about 0.1-0.3 s per second of audio with dfn3.
 pub fn ab_buffers(raw: &[f32], params: &ChainParams, engine: EngineKind, models: &Path) -> Result<AbPair> {
     let mut renderer = Renderer::new(engine, models, params)?;
@@ -419,9 +428,12 @@ mod tests {
     }
 
     #[test]
-    fn play_fails_cleanly_without_a_device() {
+    fn missing_headphones_mean_the_normal_output_or_a_clear_error() {
         let audio = buf(vec![0.0; 4800]);
-        assert!(Player::play(audio.clone(), Some("no such output 7f3a")).is_err());
+        match Player::play(audio.clone(), Some("no such output 7f3a")) {
+            Ok(p) => assert!(!p.device_name.to_lowercase().contains("cable"), "never the mic's cable"),
+            Err(e) => assert!(!e.to_string().is_empty()), // a PC without sound
+        }
         // The default output may or may not exist here (CI has none); either way, no panic.
         if let Ok(p) = Player::play(audio, None) {
             p.switch(buf(vec![0.0; 4800]));

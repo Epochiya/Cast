@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "cast-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "cast-engine",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "cast-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cast-engine",
  "clap",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "cast-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cpal",
  "deep_filter",

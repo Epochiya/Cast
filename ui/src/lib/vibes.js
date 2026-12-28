@@ -28,9 +28,9 @@ export const VIBES = {
     text: 'Like a late-night radio host.',
     icon: 'moon',
     styles: [
-      { name: 'Fireside', text: 'Fuller low end, soft edges', make: () => ({ tone: tone(3.5, 1), eq: { boom_db: 1, harsh_db: -1 }, compressor: squeeze(3, 3), agc: level(-16), breath: breath(true) }) },
-      { name: 'Radio', text: 'Deeper and very even', make: () => ({ tone: tone(4.5, 2.5), compressor: squeeze(5, 4), agc: level(-14), breath: breath(true) }) },
-      { name: 'Soft', text: 'Gentle, for quiet talkers', make: () => ({ tone: tone(2, 1.5), compressor: squeeze(2.5, 3), agc: { ...level(-18), max_gain_db: 12 }, breath: breath(false) }) },
+      { name: 'Fireside', text: 'Full and dark, soft edges', make: () => ({ tone: tone(5, -2), eq: { boom_db: 2, harsh_db: -3, air_db: -3 }, compressor: squeeze(3, 3), agc: level(-16), breath: breath(true) }) },
+      { name: 'Radio', text: 'Deep, sharp and very even', make: () => ({ tone: tone(5, 5), eq: { boom_db: 2, mud_db: -4, box_db: -3 }, compressor: squeeze(6, 4), agc: level(-14), breath: breath(true) }) },
+      { name: 'Soft', text: 'Light and gentle, for quiet talkers', make: () => ({ tone: tone(1.5, -1), eq: { air_db: 2 }, compressor: squeeze(2, 3), agc: { ...level(-18), max_gain_db: 12 }, breath: breath(false) }) },
     ],
   },
   clear: {
@@ -38,9 +38,9 @@ export const VIBES = {
     text: 'Every word is easy to follow.',
     icon: 'bolt',
     styles: [
-      { name: 'Bright', text: 'More detail, less boom', make: () => ({ tone: tone(0, 4), eq: { boom_db: -1.5, mud_db: -1, air_db: 1.5 }, compressor: squeeze(3, 3), agc: level(-16), breath: breath(true) }) },
-      { name: 'Callout', text: 'Cuts through game sound', make: (s) => ({ denoise: noise(s, 45), expander: { enabled: true, range_db: 15 }, tone: tone(-1, 4.5), eq: { boom_db: -2 }, compressor: squeeze(4, 3), agc: level(-16), breath: breath(false) }) },
-      { name: 'Meeting room', text: 'Made for small speakers', make: () => ({ tone: tone(0, 2.5), eq: { boom_db: -2, mud_db: -1 }, compressor: squeeze(2.5, 3), agc: level(-18), breath: breath(true) }) },
+      { name: 'Bright', text: 'Sparkle and detail on top', make: () => ({ tone: tone(-1, 3), eq: { mud_db: -2, air_db: 5 }, compressor: squeeze(3, 3), agc: level(-16), breath: breath(true) }) },
+      { name: 'Callout', text: 'Thin and sharp, cuts through game sound', make: (s) => ({ denoise: noise(s, 45), expander: { enabled: true, range_db: 12 }, tone: tone(-6, 6), eq: { boom_db: -5, mud_db: -3, air_db: -3 }, compressor: squeeze(5, 3), agc: level(-16), breath: breath(false) }) },
+      { name: 'Meeting room', text: 'Even and easy on small speakers', make: () => ({ tone: tone(-1, 1.5), eq: { boom_db: -2, box_db: 2, air_db: -2 }, compressor: squeeze(3.5, 3), agc: level(-18), breath: breath(true) }) },
     ],
   },
   real: {
@@ -49,8 +49,8 @@ export const VIBES = {
     icon: 'leaf',
     styles: [
       { name: 'Untouched', text: 'Noise off, nothing else', make: () => ({ tone: tone(0, 0), eq: {}, expander: off, plosive: off, deesser: off, compressor: off, agc: off, breath: off }) },
-      { name: 'Tidy', text: 'Noise off, level evened out', make: () => ({ tone: tone(0, 0), compressor: squeeze(2, 2), agc: level(-18), breath: breath(false) }) },
-      { name: 'Light polish', text: 'A touch of warmth and detail', make: () => ({ tone: tone(1, 1.5), compressor: squeeze(2.5, 2.5), agc: level(-18), breath: breath(true) }) },
+      { name: 'Fuller', text: 'Clean, with more body', make: () => ({ tone: tone(4.5, -1), eq: { boom_db: 1, air_db: -1 }, compressor: squeeze(2.5, 2), agc: level(-18), breath: breath(false) }) },
+      { name: 'Clearer', text: 'Clean, with more detail', make: () => ({ tone: tone(-2, 4), eq: { mud_db: -2, air_db: 2 }, compressor: squeeze(2.5, 2.5), agc: level(-18), breath: breath(true) }) },
     ],
   },
   loud: {
@@ -58,9 +58,9 @@ export const VIBES = {
     text: 'Big energy that stays even.',
     icon: 'wave',
     styles: [
-      { name: 'Hype', text: 'Loud, bright and steady', make: () => ({ tone: tone(1.5, 3.5), compressor: squeeze(4.5, 4), agc: level(-14), breath: breath(true) }) },
-      { name: 'Arena', text: 'Hardest on background noise', make: (s) => ({ denoise: noise(s, 60), expander: { enabled: true, range_db: 20 }, tone: tone(0, 3), compressor: squeeze(4, 4), agc: level(-14), breath: breath(false) }) },
-      { name: 'Punch', text: 'Full low end, quick words', make: () => ({ tone: tone(3.5, 3), eq: { boom_db: 1.5 }, compressor: { ...squeeze(4, 4), attack_ms: 15 }, agc: level(-14), breath: breath(true) }) },
+      { name: 'Hype', text: 'Loud and bright', make: () => ({ tone: tone(1, 5), eq: { air_db: 4 }, compressor: squeeze(6, 4), agc: level(-14), breath: breath(true) }) },
+      { name: 'Arena', text: 'Hard and forward, least background', make: (s) => ({ denoise: noise(s, 60), expander: { enabled: true, range_db: 15 }, tone: tone(-5, 4), eq: { boom_db: -3, box_db: 3, air_db: -3 }, compressor: squeeze(5, 4), agc: level(-14), breath: breath(false) }) },
+      { name: 'Punch', text: 'Big low end, quick words', make: () => ({ tone: tone(6, 1), eq: { boom_db: 3, box_db: -3 }, compressor: { ...squeeze(4, 4), attack_ms: 15 }, agc: level(-14), breath: breath(true) }) },
     ],
   },
 };
@@ -88,7 +88,7 @@ export function caution(vibe, report) {
 export function suggest(report) {
   if (report.snr_db < 20 || report.grades.room > 'B') return ['real', 1];
   if (report.band_limited) return ['warm', 0];
-  return ['real', 2];
+  return ['real', 0];
 }
 
 /** What the scan found: { verdict, good, bad }, each fact as [grade, what, detail]. */

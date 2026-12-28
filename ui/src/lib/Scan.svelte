@@ -6,17 +6,18 @@
   let { input, output, base, running, onStopEngine, onSave, onTune, onHome } = $props();
 
   let info = $state(null);
-  let phase = $state('idle'); // idle | starting | quiet | reading | analyzing | done | error
+  let phase = $state('idle'); // idle | starting | quiet | reading | analyzing | listening | done | error
   let left = $state(0);
+  let heard = $state({ done: 0, of: 1 }); // versions the AI has rated
   let error = $state('');
   let report = $state(null);
   let bars = $state([]); // how loud the clip is over time
 
-  let busy = $derived(['starting', 'quiet', 'reading', 'analyzing'].includes(phase));
+  let busy = $derived(['starting', 'quiet', 'reading', 'analyzing', 'listening'].includes(phase));
   let quiet = $derived(info?.silence_secs ?? 8);
   let speech = $derived(info?.speech_secs ?? 18);
   let ring = $derived(
-    phase === 'quiet' ? left / quiet : phase === 'reading' ? left / speech : phase === 'analyzing' ? 1 : 0,
+    phase === 'quiet' ? left / quiet : phase === 'reading' ? left / speech : phase === 'analyzing' ? 1 : phase === 'listening' ? 1 - heard.done / heard.of : 0,
   );
   let text = $derived(
     {
@@ -30,7 +31,8 @@
         body: "Don't type and don't talk. Leave the fan running if it normally runs.",
       },
       reading: { head: ['Now', 'read', 'this out loud'], body: info?.script ?? '' },
-      analyzing: { head: ['Listening', 'back', 'to what it heard'], body: 'Noise, hum, level, tone and room.' },
+      analyzing: { head: ['Listening', 'back', 'to what it heard'], body: 'Finding your voice, the noise, the tone and the room.' },
+      listening: { head: ['An AI is', 'listening', 'to your voice'], body: `It rates different versions of your recording and keeps the settings that sound best. ${heard.done} of ${heard.of} done. All on this PC.` },
       error: { head: ['The scan', "didn't", 'work'], body: error },
     }[phase],
   );
@@ -42,6 +44,7 @@
         if (!busy) return;
         phase = p.phase;
         left = p.left ?? 0;
+        if (p.phase === 'listening') heard = p;
       }),
       api.on('preview-clip', (b) => (bars = b)),
       api.on('scan-done', (d) => {
@@ -91,13 +94,14 @@
           {:else if phase === 'idle' || phase === 'error'}
             <b class="num">{Math.round(quiet + speech)}</b><span>seconds</span>
           {:else}
-            <span>{phase === 'analyzing' ? 'almost there' : 'one moment'}</span>
+            <span>{phase === 'analyzing' || phase === 'listening' ? 'almost there' : 'one moment'}</span>
           {/if}
         </div>
       </div>
       <div class="copy" aria-live="polite">
         <h2>{text.head[0]} <em>{text.head[1]}</em> {text.head[2]}</h2>
         <p class:script={phase === 'reading'}>{text.body}</p>
+        {#if phase === 'reading'}<p class="small">Type a few words on your keyboard while you read, so the AI learns what isn't you.</p>{/if}
         {#if busy}
           <button class="pill outline lift" onclick={cancel}>Cancel</button>
         {:else}

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use cast_engine::listen;
 use cast_engine::scan::{self, ScanReport, SCAN_SCRIPT, SILENCE_SECS, SPEECH_SECS};
 use cast_engine::{
     find_virtual_output, to_dbfs, ChainParams, Engine, EngineConfig, EngineKind, MonitorConfig, StatsSnapshot, PRESET_NAMES,
@@ -109,7 +110,8 @@ impl From<&StatsSnapshot> for StatsDto {
             latency_ms: finite(s.total_latency_ms(), 0.0),
             ai_cpu_pct: finite(s.ai_real_time_factor() * 100.0, 0.0),
             engine: s.engine.name().to_string(),
-            fell_back: s.fallbacks > 0,
+            // Only while it lasts: the chosen model comes back by itself (see ai.rs).
+            fell_back: s.fallbacks > 0 && s.engine == EngineKind::RnNoise,
             compressor_gr: finite(s.compressor_gr, 0.0),
             limiter_gr: finite(s.limiter_gr, 0.0),
             agc_db: finite(s.agc_gain_db, 0.0),
@@ -218,7 +220,7 @@ pub struct DeviceDto {
     name: String,
     is_default: bool,
     format: String,
-    supports_48k: bool,
+    usable: bool,
 }
 
 #[derive(Serialize)]
@@ -236,7 +238,7 @@ pub fn list_devices() -> Result<Devices, String> {
         name: d.name,
         is_default: d.is_default,
         format: d.format,
-        supports_48k: d.supports_48k,
+        usable: d.usable,
     };
     Ok(Devices {
         inputs: inputs.into_iter().map(dto).collect(),
@@ -285,7 +287,7 @@ pub fn set_params(app: AppHandle, host: State<'_, Host>, params: ChainParams) ->
     host.send(Cmd::Params(params))
 }
 
-/// Hear yourself processed on `device` (e.g. headphones) at `level_db` relative to the output;
+/// Hear yourself processed on `device` (empty: whatever Windows plays through) at `level_db` relative to the output;
 /// `device: None` turns the monitor off. Needs Cast to be on.
 #[tauri::command]
 pub fn set_monitor(host: State<'_, Host>, device: Option<String>, level_db: f32) -> Result<(), String> {
@@ -354,6 +356,8 @@ enum ScanProgress {
     Quiet { left: f32 },
     Reading { left: f32 },
     Analyzing,
+    /// The AI listener has rated `done` of `of` versions.
+    Listening { done: usize, of: usize },
 }
 
 #[derive(Serialize, Clone)]
@@ -416,6 +420,12 @@ pub fn scan(app: AppHandle, input: Option<String>, base: ChainParams) {
                 let cut = ((SILENCE_SECS * 48_000.0) as usize).min(audio.len());
                 let mut report = scan::analyze(&audio[..cut], &audio[cut..], &base);
                 scan::add_system_checks(&mut report, input.as_deref());
+                // Fine-tuning is a bonus: without it the measured settings stand.
+                let go = || SCANS.is_current(turn);
+                let progress = |done| _ = app.emit("scan-progress", ScanProgress::Listening { done, of: listen::VERSIONS });
+                if let Err(e) = listen::tune(&mut report, &audio[cut..], &models_dir(), &go, &progress) {
+                    eprintln!("the listener couldn't fine-tune: {e}");
+                }
                 if !SCANS.is_current(turn) {
                     return; // cancelled while analyzing
                 }

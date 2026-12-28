@@ -133,6 +133,7 @@
       <span class="letter" role="img" aria-label="Overall grade {report.grades.overall}">{report.grades.overall}</span>
       <div>
         <h2>{found.verdict}</h2>
+        {#if report.listened}<p>The AI listener compared {report.listened.versions} versions of your voice. It rates your plain mic {report.listened.before.toFixed(1)} of 5, and {report.listened.after.toFixed(1)} with the settings it chose.</p>{/if}
         <p>Cast knows how to fit itself to this mic now. Nothing has changed yet.</p>
       </div>
     </section>

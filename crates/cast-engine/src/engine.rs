@@ -9,6 +9,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::ai::{self, AiReceiver, AiSender, AiThread, Block, FALLBACK_AFTER};
 use crate::bypass::Tail;
+use crate::convert::{Playback, Recording};
 use crate::devices::{find_device, pick_config};
 use crate::dsp::chain::{self, ChainControl, PreChain};
 use crate::idle::FloorTracker;
@@ -258,6 +259,8 @@ where
 {
     let channels = config.channels as usize;
     let Some(stats) = guard.sink.as_ref().map(|s| s.stats.clone()) else { return Err("no mic side to run".into()) };
+    let mut convert = Recording::new(config.sample_rate.0);
+    let scale = 1.0 / channels as f32;
     let stream = device.build_input_stream(
         config,
         move |data: &[T], info: &cpal::InputCallbackInfo| {
@@ -266,7 +269,15 @@ where
             if let Some(d) = ts.callback.duration_since(&ts.capture) {
                 sink.stats.input_latency_us.store(d.as_micros() as u32, Relaxed);
             }
-            sink.write_interleaved(data, channels);
+            match &mut convert {
+                None => sink.write_interleaved(data, channels),
+                Some(c) => {
+                    for frame in data.chunks_exact(channels) {
+                        let mono = frame.iter().map(|&x| f32::from_sample(x)).sum::<f32>() * scale;
+                        c.push(mono, |s| sink.write_interleaved::<f32>(&[s], 1));
+                    }
+                }
+            }
         },
         move |e| {
             eprintln!("\ninput stream error: {e}");
@@ -283,6 +294,7 @@ where
     P: Processor,
 {
     let channels = config.channels as usize;
+    let mut convert = Playback::new(config.sample_rate.0);
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -290,7 +302,14 @@ where
             if let Some(d) = ts.playback.duration_since(&ts.callback) {
                 source.stats.output_latency_us.store(d.as_micros() as u32, Relaxed);
             }
-            source.render(data, channels);
+            match &mut convert {
+                None => source.render(data, channels),
+                Some(c) => {
+                    for frame in data.chunks_exact_mut(channels) {
+                        frame.fill(T::from_sample(c.sample(|mono| source.render(mono, 1))));
+                    }
+                }
+            }
         },
         |e| eprintln!("\noutput stream error: {e}"),
         None,

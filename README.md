@@ -52,14 +52,14 @@ Screenshots use sample data.
 
 | In the app | `--engine` | Model | Model delay | CPU (one core, dev PC) |
 |---|---|---|---|---|
-| Balanced (default) | `dfn3` | DeepFilterNet3 | 30 ms | ~8% |
-| Quick | `dfn3-ll` | DeepFilterNet3, no lookahead | 10 ms | ~30% |
+| Best (default) | `dfn3-ll` | DeepFilterNet3, no lookahead | 10 ms | ~30% |
+| Light | `dfn3` | DeepFilterNet3 | 30 ms | ~8% |
 | Thorough | `dpdfnet2` | DPDFNet-2 | 50 ms | most of a core |
 | Lightest | `rnnoise` | RNNoise (nnnoiseless) | 10 ms | ~1% |
 | None | `off` | none | 0 ms | none |
 
 Mic-to-output delay = mic device ~10 + buffer 20 + model + chain 1.4 + output device ~10 ms: about 51 ms
-with `rnnoise` and 71 ms with `dfn3`.
+with the default engine and 71 ms with `dfn3`.
 
 If the AI hasn't finished a block when it is due, that block goes out raw, so your voice keeps going. If
 that keeps happening, Cast switches to RNNoise.
@@ -76,8 +76,7 @@ that keeps happening, Cast switches to RNNoise.
 .\cast.exe scan                            # Mic Scan
 ```
 
-Without VB-CABLE you can listen with `--output "Headphones"` (not speakers: feedback). If a device says
-`[no 48 kHz]`, set it to 48000 Hz in Windows Sound settings > device Properties > Advanced.
+Without VB-CABLE you can listen with `--output "Headphones"` (not speakers: feedback).
 
 For testing, on recordings instead of live:
 

@@ -18,7 +18,8 @@
   const DEFAULTS = {
     input: '',
     output: '',
-    engine: 'dfn3',
+    engine: 'dfn3-ll',
+    engineChoice: 1,
     presetId: 'podcast',
     intensity: 'balanced',
     voices: false,
@@ -35,6 +36,9 @@
     try {
       const saved = JSON.parse(localStorage.getItem('cast.settings') ?? '{}');
       if (saved.presetId === 'off') delete saved.presetId; // Off used to be a preset
+      // Until 0.1.2 "dfn3" was the default, not a choice.
+      if (!saved.engineChoice && saved.engine === 'dfn3') delete saved.engine;
+      saved.engineChoice = 1;
       return { ...DEFAULTS, ...saved, monitor: { ...DEFAULTS.monitor, ...(saved.monitor ?? {}) } };
     } catch {
       return structuredClone(DEFAULTS);
@@ -61,6 +65,7 @@
   let sparks = $state({ in: [], out: [], noise: [], delay: [] });
   let error = $state('');
   let monitorError = $state('');
+  let listening = $state(0); // goes up when Windows plays through another device
   let autoActive = $state(null); // last `auto-switch` payload while running
   let inputGone = $state(null); // name of the unplugged mic
   let profiles = $state(null);
@@ -127,9 +132,10 @@
 
   $effect(() => {
     const { enabled, device, level_db } = settings.monitor;
+    void listening;
     if (!running) return;
     api
-      .setMonitor(enabled && device ? device : null, Number(level_db))
+      .setMonitor(enabled ? device : null, Number(level_db))
       .then(() => (monitorError = ''))
       .catch((e) => (monitorError = String(e)));
   });
@@ -460,16 +466,7 @@
   }
 
   function toggleHear() {
-    const m = settings.monitor;
-    if (!m.enabled && !m.device) {
-      const ear = devices.outputs.find((d) => /head|ear|buds/i.test(d.name) && d.name !== devices.virtual_output);
-      if (!ear) {
-        error = 'Choose your headphones under "Hear yourself through" first. On speakers the mic would pick you up again.';
-        return go('settings');
-      }
-      m.device = ear.name;
-    }
-    m.enabled = !m.enabled;
+    settings.monitor.enabled = !settings.monitor.enabled;
   }
 
   /** Saves the style chosen after a scan and turns Cast on with it. */
@@ -587,6 +584,7 @@
       }),
       api.on('input-gone', (i) => (inputGone = i.name)),
       api.on('input-back', () => (inputGone = null)),
+      api.on('listening-changed', () => listening++),
       api.on('input-changed', ({ name }) => {
         inputGone = null; // Cast moved to another mic by itself
         if (info) info = { ...info, input: name };
@@ -646,7 +644,7 @@
           </div>
         {/if}
         {#if running && stats?.fell_back}
-          <div class="notice"><span>Your PC couldn't keep up, so Cast switched to its lightest noise removal. A larger delay in Settings can help.</span></div>
+          <div class="notice"><span>Your PC is very busy, so Cast is using its simplest noise removal for now. It switches back by itself.</span></div>
         {/if}
         {#if autoActive?.warning}
           <div class="notice"><span>{autoActive.warning}</span></div>

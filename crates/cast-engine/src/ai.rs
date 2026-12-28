@@ -24,6 +24,75 @@ const MAX_BACKLOG: usize = 4;
 /// Queue depth both ways between the threads.
 const QUEUE_BLOCKS: usize = 16;
 
+/// After falling back, how long before the chosen model is tried again: 3 s, doubling up to a minute
+/// each time it fails, back to 3 s once it has kept up for a minute. In 10 ms blocks.
+const FIRST_WAIT: u32 = 300;
+const LONGEST_WAIT: u32 = 6000;
+const STEADY_AFTER: u32 = 6000;
+/// The try: the model runs along unheard for this many blocks, each within the time allowed.
+const TRIAL_BLOCKS: u32 = 50;
+const TRIAL_LIMIT: Duration = Duration::from_millis(6);
+
+/// Brings the chosen model back after the RNNoise fallback, once the PC has time for it again.
+struct Comeback {
+    wait: u32,
+    left: u32,
+    trial: u32,
+    /// Blocks since the last fallback ended.
+    steady: u32,
+    fallen: bool,
+}
+
+impl Comeback {
+    fn new() -> Self {
+        Self { wait: FIRST_WAIT, left: 0, trial: 0, steady: STEADY_AFTER, fallen: false }
+    }
+
+    /// Per block: true when the chosen model should run along unheard, as a try.
+    fn trying(&mut self, falling_back: bool) -> bool {
+        if !falling_back {
+            self.steady = self.steady.saturating_add(1);
+            self.fallen = false;
+            return false;
+        }
+        if !self.fallen {
+            self.fallen = true;
+            self.wait = if self.steady >= STEADY_AFTER { FIRST_WAIT } else { (self.wait * 2).min(LONGEST_WAIT) };
+            self.left = self.wait;
+            self.trial = 0;
+        }
+        self.left = self.left.saturating_sub(1);
+        self.left == 0
+    }
+
+    /// The result of a try; true when the model is back.
+    fn tried(&mut self, took: Duration, ok: bool) -> bool {
+        if !ok || took > TRIAL_LIMIT {
+            self.wait = (self.wait * 2).min(LONGEST_WAIT);
+            self.left = self.wait;
+            self.trial = 0;
+            return false;
+        }
+        self.trial += 1;
+        if self.trial < TRIAL_BLOCKS {
+            return false;
+        }
+        self.steady = 0;
+        true
+    }
+}
+
+/// Ask Windows to run this thread ahead of games and other programs, as it does for audio.
+fn run_as_audio() {
+    #[cfg(windows)]
+    {
+        use windows::{core::w, Win32::System::Threading::AvSetMmThreadCharacteristicsW};
+        let mut task = 0u32;
+        // Lasts until the thread ends. Without it (the service is off) Cast works as before.
+        let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) };
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Block {
     pub seq: u64,
@@ -142,10 +211,11 @@ pub(crate) fn start(
         };
         let fallback: Option<Box<dyn Denoiser>> =
             if can_fallback(kind) { Some(Box::new(RnNoise::new())) } else { None };
+        run_as_audio();
         stats.set_engine(kind);
         let _ = ready_tx.send(Ok(()));
         let gate = IdleGate::new(kind.algorithmic_latency_ms());
-        ai_loop(primary, fallback, voice_filter, gate, (ai_rx, ai_tx), &thread_shared, &stats);
+        ai_loop(kind, primary, fallback, voice_filter, gate, (ai_rx, ai_tx), &thread_shared, &stats);
     })?;
 
     match ready_rx.recv() {
@@ -165,7 +235,9 @@ fn can_fallback(kind: EngineKind) -> bool {
     !matches!(kind, EngineKind::RnNoise | EngineKind::Off)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ai_loop(
+    kind: EngineKind,
     mut primary: Box<dyn Denoiser>,
     mut fallback: Option<Box<dyn Denoiser>>,
     mut voice_filter: Option<VoiceFilter>,
@@ -175,6 +247,7 @@ fn ai_loop(
     stats: &Stats,
 ) {
     let mut applied_reduction = u32::MAX;
+    let mut comeback = Comeback::new();
     while !shared.shutdown.load(Relaxed) {
         let reduction = shared.max_reduction_db.load(Relaxed);
         if reduction != applied_reduction {
@@ -201,6 +274,17 @@ fn ai_loop(
             thread::park_timeout(Duration::from_millis(2));
             continue;
         };
+
+        // Fallen back: now and then see if the chosen model can keep up again.
+        let mut returning = None;
+        if comeback.trying(falling_back) {
+            let mut copy = block.data;
+            let t = Instant::now();
+            let ok = primary.process(&mut copy).is_ok();
+            if comeback.tried(t.elapsed(), ok) {
+                returning = Some(copy);
+            }
+        }
 
         let denoiser = match fallback.as_mut() {
             Some(fb) if falling_back => fb,
@@ -231,6 +315,11 @@ fn ai_loop(
             stats.ai_idle_blocks.fetch_add(1, Relaxed);
         }
         stats.record_ai_time(t.elapsed());
+        if let Some(back) = returning {
+            crate::idle::crossfade(&mut block.data, &back);
+            stats.set_engine(kind);
+            shared.fallback.store(false, Relaxed);
+        }
 
         // A full queue means the output side stopped draining (shutting down): drop.
         let _ = tx.push(block);
@@ -270,5 +359,68 @@ pub(crate) mod testing {
         pub(crate) fn lose_all(&mut self) {
             while self.inbox.pop().is_ok() {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAST: Duration = Duration::from_millis(1);
+
+    /// Blocks until the model is back, with every try taking `took`.
+    fn blocks_until_back(c: &mut Comeback, took: Duration) -> Option<u32> {
+        (1..=20_000).find(|_| c.trying(true) && c.tried(took, true))
+    }
+
+    #[test]
+    fn the_chosen_model_comes_back_after_a_busy_moment() {
+        let mut c = Comeback::new();
+        assert!(!c.trying(false));
+        assert_eq!(blocks_until_back(&mut c, FAST), Some(FIRST_WAIT + TRIAL_BLOCKS - 1));
+    }
+
+    #[test]
+    fn a_slow_pc_is_tried_less_and_less_often() {
+        let mut c = Comeback::new();
+        assert_eq!(blocks_until_back(&mut c, TRIAL_LIMIT * 2), None);
+        assert_eq!(c.wait, LONGEST_WAIT);
+        // Falling back again right after a return waits longer than the first time.
+        let mut c = Comeback::new();
+        blocks_until_back(&mut c, FAST);
+        c.trying(false);
+        assert_eq!(blocks_until_back(&mut c, FAST), Some(2 * FIRST_WAIT + TRIAL_BLOCKS - 1));
+        // A minute without trouble forgets it.
+        (0..STEADY_AFTER).for_each(|_| _ = c.trying(false));
+        assert_eq!(blocks_until_back(&mut c, FAST), Some(FIRST_WAIT + TRIAL_BLOCKS - 1));
+    }
+
+    /// The real thread, told to fall back while the PC is fine: it returns to the model by itself.
+    #[test]
+    fn the_ai_thread_returns_from_the_fallback() {
+        let (tx, rx) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
+        let (out, mut played) = RingBuffer::<Block>::new(QUEUE_BLOCKS);
+        let (shared, stats) = (Arc::new(AiShared::new(30.0, false)), Arc::new(Stats::default()));
+        shared.fallback.store(true, Relaxed);
+        stats.set_engine(EngineKind::RnNoise);
+        let (s, st) = (shared.clone(), stats.clone());
+        let t = thread::spawn(move || {
+            let gate = IdleGate::new(0.0);
+            ai_loop(EngineKind::DEFAULT, Box::new(RnNoise::new()), Some(Box::new(RnNoise::new())), None, gate, (rx, out), &s, &st);
+        });
+        let mut tx = tx;
+        for seq in 0..u64::from(FIRST_WAIT + TRIAL_BLOCKS + 50) {
+            while tx.push(Block { seq, data: [0.01; BLOCK_SIZE] }).is_err() {}
+            t.thread().unpark();
+            let until = Instant::now() + Duration::from_secs(2);
+            while played.pop().is_err() {
+                assert!(Instant::now() < until, "every block comes back");
+                thread::yield_now();
+            }
+        }
+        shared.shutdown.store(true, Relaxed);
+        t.join().unwrap();
+        assert!(!shared.fallback.load(Relaxed));
+        assert_eq!(stats.snapshot().engine, EngineKind::DEFAULT);
     }
 }

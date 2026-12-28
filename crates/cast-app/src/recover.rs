@@ -197,6 +197,10 @@ fn run(app: AppHandle) {
                 let new = id.zip(name).map(|(id, name)| Mic { id, name });
                 r.default_changed(new, tray::follows_default_mic(&app), &capture_side(&output));
             }
+            // The UI asks for "Hear yourself" again, which then moves to the new device.
+            Ok(DeviceEvent::DefaultChanged { flow: Flow::Render, role: Role::Console, .. }) => {
+                let _ = app.emit("listening-changed", ());
+            }
             _ => {}
         }
         if app.try_state::<RecoverState>().is_some_and(|st| st.failed.swap(false, Relaxed)) {

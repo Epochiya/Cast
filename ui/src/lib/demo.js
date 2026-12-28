@@ -29,7 +29,7 @@ const profiles = { auto: false, paused: false, active: null, fallback: 'podcast'
 let hotkeys = { hotkeys: { toggle_mute: 'Ctrl+Shift+M', push_to_talk: '', toggle_power: 'Ctrl+Alt+Shift+C', cycle_preset: 'Ctrl+Alt+Shift+P' }, mute_overlay: true, errors: [] };
 let app = { start_with_windows: false, close_to_tray: true, resume_on_launch: true };
 let updates = true;
-let engine = 'dfn3';
+let engine = 'dfn3-ll';
 let before = null;
 let scanning = 0;
 let play = null;
@@ -54,7 +54,7 @@ setInterval(() => {
 
 const changed = () => emit('app-status', status);
 const report = () => ({
-  bandwidth_hz: 15800, snr_db: 31, reverb_s: 0.6, clipping: false, speech_peak_dbfs: -24, speech_found: true, tone: {},
+  bandwidth_hz: 15800, snr_db: 31, reverb_s: 0.6, clipping: false, speech_peak_dbfs: -24, speech_found: true, listened: { before: 1.8, after: 3.2, versions: 8, voice_secs: 14 }, tone: {},
   grades: { mic: 'A', noise: 'B', tone: 'B', room: 'C', level: 'C', overall: 'B' },
   actions: ['Raised your mic by 12 dB', 'Cut 2 dB of mud around 300 Hz', 'Softened sharp "s" sounds'],
   tips: ['Hang a curtain or put a rug behind you.', 'Move a hand closer to the mic.'],
@@ -63,7 +63,7 @@ const report = () => ({
 
 const commands = {
   list_devices: () => ({
-    inputs: [{ name: 'Microphone (USB Audio)', is_default: true, supports_48k: true }],
+    inputs: [{ name: 'Microphone (USB Audio)', is_default: true, usable: true }],
     outputs: [{ name: cable }, { name: 'Headphones (USB Audio)' }, { name: 'Speakers (Realtek)' }],
     virtual_output: query.has('nocable') ? null : cable,
   }),
@@ -112,7 +112,8 @@ const commands = {
       if (left < 0) {
         if (phase === 'quiet') return step('reading', 18);
         emit('scan-progress', { phase: 'analyzing' });
-        return setTimeout(() => run === scanning && (emit('preview-clip', clipBars(1)), emit('scan-done', { report: report(), error: null })), 600);
+        for (let done = 0; done <= 8; done++) setTimeout(() => run === scanning && emit('scan-progress', { phase: 'listening', done, of: 8 }), 600 + done * 250);
+        return setTimeout(() => run === scanning && (emit('preview-clip', clipBars(1)), emit('scan-done', { report: report(), error: null })), 2900);
       }
       emit('scan-progress', { phase, left });
       setTimeout(() => step(phase, left - 0.5), 60);
@@ -152,7 +153,7 @@ const commands = {
   // ?update: a new version; ?update=zip: this copy can't install it; ?update=bad: the download is refused.
   check_for_update: () => {
     const on = query.has('update');
-    return { current: '0.1.1', latest: on ? '0.2.0' : '0.1.1', up_to_date: !on, url: on ? 'https://github.com/Epochiya/Cast/releases/tag/v0.2.0' : null, notes: null, can_install: on && query.get('update') !== 'zip' };
+    return { current: '0.1.2', latest: on ? '0.2.0' : '0.1.2', up_to_date: !on, url: on ? 'https://github.com/Epochiya/Cast/releases/tag/v0.2.0' : null, notes: null, can_install: on && query.get('update') !== 'zip' };
   },
   install_update: async () => {
     for (let p = 0; p <= 100; p += 4) {
@@ -162,7 +163,7 @@ const commands = {
     }
   },
   // ?news=0.1.0: just updated from that version.
-  versions: () => ({ current: '0.1.1', seen: query.get('news') ?? '0.1.1' }),
+  versions: () => ({ current: '0.1.2', seen: query.get('news') ?? '0.1.2' }),
   version_seen: () => null,
   get_update_setting: () => updates,
   set_update_setting: ({ enabled }) => (updates = enabled),

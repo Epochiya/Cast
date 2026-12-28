@@ -7,9 +7,10 @@
 
   let { settings = $bindable(), devices, running, monitorError, onRefresh, onOpening, onUpdate, onNews } = $props();
 
+  const virtual = (name) => /cable|virtual|voicemeeter|vb-audio/i.test(name); // no speakers behind it
   const ENGINES = [
-    { id: 'dfn3', label: 'Balanced', hint: 'DeepFilterNet 3. Clean and easy on the CPU, 30 ms.' },
-    { id: 'dfn3-ll', label: 'Quick', hint: 'DeepFilterNet 3 LL. 20 ms less delay for more CPU.' },
+    { id: 'dfn3-ll', label: 'Best', hint: 'DeepFilterNet 3 LL. Keeps the most of your voice and handles typing best, 10 ms.' },
+    { id: 'dfn3', label: 'Light', hint: 'DeepFilterNet 3. Half the CPU, but 30 ms and rougher on quiet words.' },
     { id: 'dpdfnet2', label: 'Thorough', hint: 'DPDFNet-2. Removes the most, but adds 50 ms and uses most of a CPU core.' },
     { id: 'rnnoise', label: 'Lightest', hint: 'RNNoise. For slow PCs: hardly any CPU, 10 ms.' },
     { id: 'off', label: 'None', hint: 'No noise removal, only the rest of the chain.' },
@@ -108,9 +109,10 @@
       <label class="field">
         Hear yourself through
         <select class="input" bind:value={settings.monitor.device}>
-          <option value="">Choose your headphones</option>
-          {#each devices.outputs as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+          <option value="">Whatever Windows plays through</option>
+          {#each devices.outputs.filter((d) => !virtual(d.name)) as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
         </select>
+        <small>Headphones are best: on speakers, the mic hears you a second time.</small>
       </label>
       <label class="slide">
         <span>How loud</span>

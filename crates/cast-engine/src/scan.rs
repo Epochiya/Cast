@@ -146,6 +146,9 @@ pub struct ScanReport {
     pub tips: Vec<String>,
     /// The tuned preset.
     pub params: ChainParams,
+    /// The AI listener's verdict, once it has fine-tuned `params` (see `listen.rs`).
+    #[serde(default)]
+    pub listened: Option<crate::listen::Listened>,
 }
 
 // ---------- spectra ----------
@@ -308,7 +311,17 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
 
     // Speech: frames clearly above the noise floor.
     let speech_peaks = frame_peak_db(speech);
-    let talking: Vec<usize> = (0..speech_rms.len()).filter(|&i| speech_rms[i] > noise_floor + SPEECH_ABOVE_FLOOR_DB).collect();
+    let loud = |i: &usize| speech_rms[*i] > noise_floor + SPEECH_ABOVE_FLOOR_DB;
+    let mut talking: Vec<usize> = (0..speech_rms.len()).filter(loud).collect();
+    // Loud is not always talking: the voice detector leaves out typing, clicks and doors. If it hardly
+    // finds a voice (an unusual one) or this room's noise fools it, loudness decides alone.
+    if !crate::listen::fooled(&quiet) {
+        let sure = crate::listen::voice_moments(speech);
+        let voice: Vec<usize> = talking.iter().copied().filter(|&i| sure[i] > 0.5).collect();
+        if voice.len() >= MIN_SPEECH_FRAMES {
+            talking = voice;
+        }
+    }
     let speech_found = talking.len() >= MIN_SPEECH_FRAMES;
     let talk_rms: Vec<f32> = talking.iter().map(|&i| speech_rms[i]).collect();
     let talk_peaks: Vec<f32> = talking.iter().map(|&i| speech_peaks[i]).collect();
@@ -435,6 +448,7 @@ pub fn analyze(silence: &[f32], speech: &[f32], base: &ChainParams) -> ScanRepor
         actions: Vec::new(),
         tips: Vec::new(),
         params: *base,
+        listened: None,
     };
     decide(&mut report, base);
     report

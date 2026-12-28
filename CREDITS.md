@@ -10,7 +10,7 @@ Cast stands on other people's work. Thank you to:
 | [DPDFNet](https://github.com/ceva-ip/DPDFNet) | Ceva | the Thorough engine | Apache-2.0 |
 | [RNNoise](https://github.com/xiph/rnnoise), through [nnnoiseless](https://github.com/jneem/nnnoiseless) | Jean-Marc Valin, Xiph.Org and contributors; nnnoiseless by Joe Neeman | the Lightest engine | BSD-3-Clause |
 | [Hush](https://github.com/pulp-vision/Hush) | pulp-vision | turning other voices down | Apache-2.0 |
-| [DNSMOS](https://github.com/microsoft/DNS-Challenge) | © Microsoft Corporation | quality scores in `cast bench` only | CC BY 4.0 |
+| [DNSMOS](https://github.com/microsoft/DNS-Challenge) | © Microsoft Corporation | the AI listener in the Mic Scan, and `cast bench` scores | CC BY 4.0 |
 
 The files are used unmodified (some are renamed). Exact versions and links: [models/README.md](models/README.md).
 

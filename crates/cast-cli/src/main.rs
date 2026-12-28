@@ -57,9 +57,9 @@ enum Command {
         /// Part of the output's name (default: the first virtual cable found, e.g. "CABLE Input").
         #[arg(short, long)]
         output: Option<String>,
-        /// Noise removal: off, rnnoise (10 ms, lightest), dfn3-ll (10 ms, heavy on CPU), dpdfnet2 or
-        /// dfn3 (default: best quality per CPU, 30 ms).
-        #[arg(short, long, default_value = "dfn3")]
+        /// Noise removal: off, rnnoise (10 ms, lightest), dfn3 (30 ms, light), dpdfnet2 or
+        /// dfn3-ll (default: best for voice and typing, 10 ms).
+        #[arg(short, long, default_value = "dfn3-ll")]
         engine: EngineKind,
         /// Built-in preset name or a JSON file. A file is reloaded whenever you save it.
         #[arg(short, long, default_value = "podcast")]
@@ -121,7 +121,7 @@ enum Command {
     Render {
         input: PathBuf,
         output: PathBuf,
-        #[arg(short, long, default_value = "dfn3")]
+        #[arg(short, long, default_value = "dfn3-ll")]
         engine: EngineKind,
         /// Built-in preset name or a JSON file.
         #[arg(short, long, default_value = "podcast")]
@@ -228,7 +228,7 @@ fn list() -> cast_engine::Result<()> {
         println!("{title}:");
         for d in devices {
             let default = if d.is_default { " (default)" } else { "" };
-            let rate = if d.supports_48k { "" } else { "  [no 48 kHz]" };
+            let rate = if d.usable { "" } else { "  [can't be used]" };
             println!("  {}{default}\n      {}{rate}", d.name, d.format);
         }
         println!();
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(preset, "podcast");
         let cli = Cli::try_parse_from(["cast", "run"]).unwrap();
         let Command::Run { engine, .. } = cli.command else { panic!() };
-        assert_eq!(engine, EngineKind::DeepFilter, "default engine");
+        assert_eq!(engine, EngineKind::DEFAULT, "default engine");
         assert!(Cli::try_parse_from(["cast", "run", "--engine", "bogus"]).is_err());
         assert!(Cli::try_parse_from(["cast", "run", "--intensity", "loud"]).is_err());
         let cli = Cli::try_parse_from(["cast", "run", "--monitor", "Headphones", "--monitor-db", "-12"]).unwrap();

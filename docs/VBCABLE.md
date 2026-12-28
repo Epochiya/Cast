@@ -81,8 +81,8 @@ install it with the button above.
   installing (reference manual, "Set VB-Cable as default device"). If you suddenly hear nothing, set
   your speakers or headphones back as the default output. Keep your real mic as the default input,
   or pass `--input` to `cast run`. `cast doctor` warns about both.
-- Both ends run at stereo 48 kHz by default on Windows 10/11, which is what Cast wants. If `cast
-  doctor` reports another rate, press Win+R, run `mmsys.cpl`, select the device (Playback tab for
+- Both ends run at stereo 48 kHz by default on Windows 10/11, which is best for Cast (it converts other
+  rates, with a small quality loss). If `cast doctor` reports another rate, you can press Win+R, run `mmsys.cpl`, select the device (Playback tab for
   CABLE Input, Recording tab for CABLE Output), then go to Properties > Advanced > Default Format and
   choose 48000 Hz.
 - Optional: you can rename **CABLE Output** to **Cast Mic** so it is easier to find in apps. In

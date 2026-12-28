@@ -32,10 +32,13 @@ your mic -> Cast -> virtual cable "CABLE Output" -> Discord / OBS / Zoom / games
 
 ## 2. Scan your mic
 
-Open **Scan** and click **Start scan**. It takes about half a minute:
+Open **Scan** and click **Start scan**. It takes about 40 seconds:
 
 1. **Stay quiet** for 8 seconds. Don't type or talk, but leave the fan running if it normally runs.
-2. **Read the text** on screen out loud for 18 seconds, at your normal distance and voice.
+2. **Read the text** on screen out loud for 18 seconds, at your normal distance and voice. Type a
+   few words on your keyboard meanwhile, so Cast learns what isn't you.
+3. **An AI listens** to eight versions of your recording and keeps the settings it rates best, for about 10 seconds.
+   This all happens on your PC.
 
 **Your mic** then shows an overall grade, what your mic does well, what holds it back, and what you can do
 about it yourself. Nothing has changed yet. Click **Choose your sound**:
@@ -78,7 +81,7 @@ off from any screen.
 **The big button** in the middle shows what Cast is doing: **Live**, **Muted**, **Off** or **Raw**. Click it to
 turn Cast on, to mute and to unmute. While Cast is live it also shows how much quieter your background noise
 is. **Compare raw** sends your untouched mic until you click **Back to clean**. Other people hear that too.
-**Hear yourself** plays your cleaned voice in your headphones.
+**Hear yourself** plays your cleaned voice through whatever you are listening on. Headphones are best.
 
 **The wheel** around it holds your styles. Click one to use it. **Add style** lets you choose which ones are
 on the wheel (up to 8) and make your own:
@@ -130,8 +133,8 @@ drops them.
 - **Sound path:**
   - **Microphone:** your real mic, or **Windows default** to follow Windows.
   - **Send clean voice to:** normally the virtual cable.
-  - **Hear yourself through:** your headphones, and **How loud**. Don't use speakers, or your mic picks
-    the sound up again.
+  - **Hear yourself through:** whatever Windows plays through, or a device you pick, and **How loud**.
+    Headphones are best: on speakers, your mic picks the sound up again.
   - **Refresh list:** click it after plugging in a device.
 - **Hotkeys** work everywhere, even in a game. Click one, then press the keys. Backspace clears it.
 
@@ -146,8 +149,8 @@ drops them.
 
   | Choice | Delay | Good for |
   |---|---|---|
-  | **Balanced** | 30 ms | Most PCs. The default. |
-  | **Quick** | 10 ms | Less delay, for more CPU. |
+  | **Best** | 10 ms | Most PCs. The default: natural voice, and good at typing. |
+  | **Light** | 30 ms | Half the CPU, but rougher on quiet words. |
   | **Thorough** | 50 ms | Removes the most, but uses most of a CPU core. |
   | **Lightest** | 10 ms | Slow PCs: hardly any CPU. |
   | **None** | 0 ms | No AI, only the rest of the chain. |
@@ -192,10 +195,6 @@ choose **Off**. Then scan again.
 **My voice crackles, or Cast says my PC couldn't keep up.**
 1. In Settings, choose a larger **Safety buffer** (30 or 40 ms).
 2. If that isn't enough, set **Noise engine** to **Lightest**, or close heavy programs.
-
-**"Can't run at 48 kHz".** Cast needs devices set to 48000 Hz. Press Win+R, type `mmsys.cpl` and press
-Enter. Find the device (mics are under **Recording**, CABLE Input is under **Playback**), then open
-**Properties > Advanced** and choose a 48000 Hz format.
 
 **"Model not found".** A file is missing from the Cast folder. Run the Cast installer again.
 

@@ -19,9 +19,10 @@ pub enum EngineKind {
     Off,
     /// RNNoise (nnnoiseless): tiny and fast, ~10 ms. Also the watchdog fallback.
     RnNoise,
-    /// DeepFilterNet3 low-latency model (no lookahead): 20 ms less delay, but ~3-4x the CPU of `DeepFilter`.
+    /// DeepFilterNet3 low-latency model (no lookahead). The default: 20 ms less delay than `DeepFilter`, and
+    /// it keeps more of the voice and removes typing far better, for ~3-4x the CPU.
     DeepFilterLl,
-    /// DeepFilterNet3 standard model (with lookahead). The default: best quality per CPU.
+    /// DeepFilterNet3 standard model (with lookahead): for PCs with less to spare.
     DeepFilter,
     /// DPDFNet-2, 48 kHz (Ceva, Apache-2.0): DeepFilterNet2 + 2 dual-path RNN blocks. Candidate;
     /// ~25x the CPU of `DeepFilter` under tract. (DPDFNet-8 ran at 1.9x real time: not offered.)
@@ -29,6 +30,8 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    pub const DEFAULT: EngineKind = Self::DeepFilterLl;
+
     pub const ALL: [EngineKind; 5] =
         [Self::Off, Self::RnNoise, Self::DeepFilterLl, Self::DeepFilter, Self::DpdfNet2];
 
@@ -170,7 +173,12 @@ impl DeepFilter {
             return Err(format!("model not found: {} (pass --models <folder>)", file.display()).into());
         }
         let params = DfParams::new(file.to_path_buf())?;
-        let model = DfTract::new(params, &RuntimeParams::default_with_ch(1))?;
+        // Below this local SNR the model mutes the moment altogether. Its own default, -10 dB, muted quiet
+        // word endings in a room with an air conditioner and typing (measured 2026-12-28 on real room noise:
+        // 70% of them lost at -10, 26% at -15; with the low-latency model 36% and 10%).
+        const MUTE_BELOW_DB: f32 = -15.0;
+        let runtime = RuntimeParams::default_with_ch(1).with_thresholds(MUTE_BELOW_DB, 30.0, 20.0);
+        let model = DfTract::new(params, &runtime)?;
         if model.sr != SAMPLE_RATE as usize || model.hop_size != BLOCK_SIZE {
             return Err(format!(
                 "model runs at {} Hz / {} samples per hop; Cast needs {SAMPLE_RATE} / {BLOCK_SIZE}",

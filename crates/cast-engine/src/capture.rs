@@ -8,6 +8,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Producer, RingBuffer};
 
+use crate::convert::Recording;
 use crate::devices::{find_device, pick_config};
 use crate::{Result, SAMPLE_RATE};
 
@@ -85,12 +86,16 @@ where
     f32: FromSample<T>,
 {
     let channels = config.channels as usize;
+    let mut convert = Recording::new(config.sample_rate.0);
     let stream = device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             for frame in data.chunks_exact(channels) {
                 let s = frame.iter().map(|&x| f32::from_sample(x)).sum::<f32>() / channels as f32;
-                let _ = tx.push(s);
+                match &mut convert {
+                    None => _ = tx.push(s),
+                    Some(c) => c.push(s, |s| _ = tx.push(s)),
+                }
             }
         },
         |e| eprintln!("\ninput stream error: {e}"),

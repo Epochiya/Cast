@@ -7,6 +7,7 @@
 mod ai;
 mod bypass;
 pub mod capture;
+mod convert;
 mod denoise;
 mod devices;
 mod dpdfnet;
@@ -20,6 +21,7 @@ pub mod offline;
 pub mod profiles;
 pub mod preview;
 mod processor;
+pub mod listen;
 mod resample;
 pub mod scan;
 mod seam;

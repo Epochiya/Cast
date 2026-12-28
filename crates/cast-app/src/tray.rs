@@ -9,7 +9,7 @@
 //! Closing the main window destroys its webview (freeing WebView2's memory, SPEC §1) while the
 //! engine keeps running; "Open" builds it again from the config.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
@@ -287,7 +287,7 @@ pub fn toggle_power(app: &AppHandle) {
 }
 
 /// Starts the engine with what was last used, or defaults if it never started: default mic, the
-/// virtual cable, dfn3, the first preset ("My mic" if scanned, else Podcast). Never blocks the caller
+/// virtual cable, the default engine, the first preset ("My mic" if scanned, else Podcast). Never blocks the caller
 /// (often the main thread); a failure arrives as an `engine-error` event.
 fn resume(app: &AppHandle) {
     let start = last_start(app).map_or_else(|| default_start(app), Ok);
@@ -318,7 +318,7 @@ fn default_start(app: &AppHandle) -> Result<(EngineConfig, ChainParams), String>
         input: None,
         output: Some(output),
         buffer_ms: 20,
-        engine: EngineKind::DeepFilter,
+        engine: EngineKind::DEFAULT,
         models: host::models_dir(),
     };
     Ok((config, params))
@@ -368,11 +368,20 @@ pub fn open_main(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    if let Some(config) = app.config().app.windows.first() {
-        if let Ok(builder) = WebviewWindowBuilder::from_config(app, config) {
-            let _ = builder.build();
-        }
+    // On another thread, for the same reason as the overlay below.
+    static BUILDING: AtomicBool = AtomicBool::new(false);
+    if BUILDING.swap(true, Relaxed) {
+        return;
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(config) = app.config().app.windows.first() {
+            if let Err(e) = WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.build()) {
+                eprintln!("main window: {e}");
+            }
+        }
+        BUILDING.store(false, Relaxed);
+    });
 }
 
 /// `App::run` callback: closing the main window destroys it but keeps Cast (and the engine) running in
@@ -445,7 +454,7 @@ fn redraw(app: &AppHandle, s: &Status, d: &StatusDto) {
             let _ = tray.set_menu(Some(menu));
         }
     }
-    show_overlay(app, s.running && d.muted && hotkeys::overlay_enabled(app));
+    show_overlay(app);
 }
 
 // ---------- overlay ----------
@@ -453,25 +462,40 @@ fn redraw(app: &AppHandle, s: &Status, d: &StatusDto) {
 const OVERLAY_W: f64 = 200.0;
 const OVERLAY_H: f64 = 44.0;
 
-fn show_overlay(app: &AppHandle, show: bool) {
-    let existing = app.get_webview_window(OVERLAY);
-    if !show {
-        if let Some(w) = existing {
-            let _ = w.hide();
+fn overlay_wanted(app: &AppHandle) -> bool {
+    let Some(st) = app.try_state::<TrayState>() else { return false };
+    let s = lock(&st.status);
+    s.running && s.mute.muted() && hotkeys::overlay_enabled(app)
+}
+
+/// Main thread only. The window is built the first time it's needed, on another thread: this can run
+/// inside a click's command, and building a window there locks up the whole app on Windows.
+fn show_overlay(app: &AppHandle) {
+    static BUILDING: AtomicBool = AtomicBool::new(false);
+    let wanted = overlay_wanted(app);
+    match app.get_webview_window(OVERLAY) {
+        // Still being built: it is shown or hidden when it's ready.
+        _ if BUILDING.load(Relaxed) => {}
+        Some(w) => {
+            let _ = if wanted { w.show() } else { w.hide() };
         }
-        return;
+        None if wanted => {
+            BUILDING.store(true, Relaxed);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let built = build_overlay(&app);
+                BUILDING.store(false, Relaxed);
+                match built {
+                    Ok(_) => {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || show_overlay(&handle));
+                    }
+                    Err(e) => eprintln!("mute overlay: {e}"),
+                }
+            });
+        }
+        None => {}
     }
-    let w = match existing {
-        Some(w) => w,
-        None => match build_overlay(app) {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("mute overlay: {e}");
-                return;
-            }
-        },
-    };
-    let _ = w.show();
 }
 
 /// Small borderless, transparent, always-on-top, click-through window at the top center of the screen.

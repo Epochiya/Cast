@@ -15,11 +15,11 @@ const RATE_FIX: &str = "Win+R, mmsys.cpl, pick the device (Playback or Recording
 
 /// Model files next to cast.exe: (file, size in bytes from models/fetch.ps1, needed by, required).
 const MODELS: &[(&str, u64, &str, bool)] = &[
-    ("DeepFilterNet3_onnx.tar.gz", 7_983_136, "the default engine (dfn3)", true),
-    ("DeepFilterNet3_ll_onnx.tar.gz", 36_359_660, "--engine dfn3-ll", false),
+    ("DeepFilterNet3_ll_onnx.tar.gz", 36_359_660, "the default engine (dfn3-ll)", true),
+    ("DeepFilterNet3_onnx.tar.gz", 7_983_136, "--engine dfn3", false),
     ("hush_16k_onnx.tar.gz", 8_558_968, "\"Remove other voices\"", false),
     ("dpdfnet2_48khz_hr.onnx", 10_493_337, "--engine dpdfnet2", false),
-    ("DNSMOS_sig_bak_ovr.onnx", 1_157_965, "cast bench only", false),
+    ("DNSMOS_sig_bak_ovr.onnx", 1_157_965, "the Mic Scan's AI listener", false),
 ];
 
 /// Everything doctor looks at, gathered up front.
@@ -165,14 +165,13 @@ fn judge_cable(inputs: &[DeviceInfo], outputs: &[DeviceInfo], checks: &mut Vec<C
         )),
     }
 
-    // Cast opens CABLE Input at 48 kHz, so another rate is a failure. A different rate on CABLE
-    // Output still works (VB-CABLE converts), but costs quality.
+    // Another rate works on either end (Cast or VB-CABLE converts), but costs a little quality.
     if let Some(r) = render {
         checks.push(match r.sample_rate {
             Some(SAMPLE_RATE) => Check::pass("cable-rate", format!("\"{}\" runs at 48 kHz", r.name)),
-            Some(hz) => Check::fail(
+            Some(hz) => Check::warn(
                 "cable-rate",
-                format!("\"{}\" runs at {hz} Hz; Cast needs 48000 Hz", r.name),
+                format!("\"{}\" runs at {hz} Hz, so Cast converts its 48 kHz (small quality loss)", r.name),
                 RATE_FIX,
             ),
             None => Check::warn("cable-rate", format!("Couldn't read the rate of \"{}\"", r.name), RATE_FIX),
@@ -211,9 +210,9 @@ fn judge_mic(inputs: &[DeviceInfo], checks: &mut Vec<Check>) {
         return;
     }
     let default = inputs.iter().find(|d| d.is_default);
-    let usable = mics.iter().find(|d| d.supports_48k);
+    let usable = mics.iter().find(|d| d.usable);
     let check = match (default, usable) {
-        (Some(d), _) if !is_cable_capture(&d.name) && d.supports_48k => {
+        (Some(d), _) if !is_cable_capture(&d.name) && d.usable => {
             Check::pass("mic", format!("Microphone: \"{}\" (Windows default)", d.name))
         }
         (Some(d), Some(u)) if is_cable_capture(&d.name) => Check::warn(
@@ -226,8 +225,8 @@ fn judge_mic(inputs: &[DeviceInfo], checks: &mut Vec<Check>) {
         ),
         (Some(d), Some(u)) => Check::warn(
             "mic",
-            format!("The default mic \"{}\" can't run at 48 kHz", d.name),
-            format!("{RATE_FIX}; or run `cast run --input \"{}\"`", u.name),
+            format!("Cast can't open the default mic \"{}\"", d.name),
+            format!("Set another mic as the default, or run `cast run --input \"{}\"`", u.name),
         ),
         (None, Some(u)) => Check::warn(
             "mic",
@@ -236,7 +235,7 @@ fn judge_mic(inputs: &[DeviceInfo], checks: &mut Vec<Check>) {
         ),
         (_, None) => {
             let names: Vec<&str> = mics.iter().map(|d| d.name.as_str()).collect();
-            Check::fail("mic", format!("No microphone can run at 48 kHz ({})", names.join(", ")), RATE_FIX)
+            Check::fail("mic", format!("Cast can't open any microphone ({})", names.join(", ")), "Close other apps that use the mic, or plug it in again")
         }
     };
     checks.push(check);
@@ -263,7 +262,7 @@ fn judge_cpu(cpu: Cpu) -> Check {
     let busy = cpu.busy.clamp(0.0, 1.0);
     let free_cores = cpu.cores as f32 * (1.0 - busy);
     let what = format!("CPU {:.0}% busy across {} cores ({free_cores:.1} cores free)", busy * 100.0, cpu.cores);
-    // dfn3 takes ~8% of one core on the dev PC; leave plenty of room for spikes and the game.
+    // dfn3-ll takes ~30% of one core on the dev PC; leave plenty of room for spikes and the game.
     if busy > 0.85 || free_cores < 0.5 {
         Check::warn("cpu", what, "Close heavy apps, or use `--engine rnnoise` (about 1% of one core)")
     } else {
@@ -314,7 +313,7 @@ mod tests {
             name: name.into(),
             is_default,
             format: String::new(),
-            supports_48k: rate == SAMPLE_RATE,
+            usable: rate != 0,
             sample_rate: Some(rate),
         }
     }
@@ -385,8 +384,8 @@ mod tests {
             vec![dev(CABLE_IN, false, 44_100)],
         ));
         let checks = judge(&f);
-        // Cast can't open CABLE Input at 44.1 kHz; CABLE Output at 44.1 kHz only costs quality.
-        assert_eq!(levels(&checks, "cable-rate"), [Level::Fail, Level::Warn]);
+        // It works, but the conversions cost a little quality.
+        assert_eq!(levels(&checks, "cable-rate"), [Level::Warn, Level::Warn]);
         assert!(checks.iter().any(|c| c.what.contains("44100 Hz")));
 
         let mut unknown = dev(CABLE_IN, false, 48_000);
@@ -418,9 +417,9 @@ mod tests {
         assert_eq!(mic.level, Level::Warn);
         assert!(mic.fix.as_deref().unwrap().contains(MIC));
 
-        // Default mic at 44.1 kHz, another one usable.
+        // The default mic can't be opened, another one can.
         f.devices = Ok((
-            vec![dev("Headset", true, 44_100), dev(MIC, false, 48_000), dev(CABLE_OUT, false, 48_000)],
+            vec![dev("Headset", true, 0), dev(MIC, false, 48_000), dev(CABLE_OUT, false, 48_000)],
             vec![dev(CABLE_IN, false, 48_000)],
         ));
         assert_eq!(levels(&judge(&f), "mic"), [Level::Warn]);
@@ -429,8 +428,10 @@ mod tests {
         f.devices = Ok((vec![dev(MIC, false, 48_000)], vec![]));
         assert_eq!(levels(&judge(&f), "mic"), [Level::Warn]);
 
-        // None can run at 48 kHz.
+        // At another rate it is fine; one that can't be opened isn't.
         f.devices = Ok((vec![dev(MIC, true, 44_100)], vec![]));
+        assert_eq!(levels(&judge(&f), "mic"), [Level::Pass]);
+        f.devices = Ok((vec![dev(MIC, true, 0)], vec![]));
         assert_eq!(levels(&judge(&f), "mic"), [Level::Fail]);
 
         // Only the cable.
